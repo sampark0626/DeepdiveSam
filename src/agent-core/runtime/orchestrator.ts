@@ -268,4 +268,33 @@ export class DeepDiveAgent {
     this.store.save(this.state);
     return this.state;
   }
+
+  deleteSession(sessionId: string): AgentWorkspaceState {
+    const removedNodeIds = new Set(
+      this.state.nodes.filter((n) => n.sessionId === sessionId).map((n) => n.id),
+    );
+    this.state = {
+      ...this.state,
+      sessions: this.state.sessions.filter((s) => s.id !== sessionId),
+      activeSessionId:
+        this.state.activeSessionId === sessionId ? null : this.state.activeSessionId,
+      nodes: this.state.nodes.filter((n) => n.sessionId !== sessionId),
+      edges: this.state.edges.filter(
+        (e) => !removedNodeIds.has(e.fromNodeId) && !removedNodeIds.has(e.toNodeId),
+      ),
+      lexicon: this.state.lexicon.filter((l) => l.sessionId !== sessionId),
+      bragCards: this.state.bragCards.filter((b) => b.sessionId !== sessionId),
+      reignitionQueue: this.state.reignitionQueue.filter((r) => r.sessionId !== sessionId),
+    };
+    this.store.save(this.state);
+    return this.state;
+  }
+
+  clearSessions(): AgentWorkspaceState {
+    this.state = {
+      ...createInitialState(this.state.profile.defaultAudience),
+    };
+    this.store.save(this.state);
+    return this.state;
+  }
 }

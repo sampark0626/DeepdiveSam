@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DeepDiveAgent,
@@ -279,6 +279,32 @@ export function App() {
     };
   }, [stopActiveListening]);
 
+  const handleNewChat = useCallback(() => {
+    stopSpeaking();
+    stopActiveListening();
+    setNoticeText(null);
+    setState(agent.setActiveSession(null));
+    setOpenSheet(null);
+  }, [agent, stopActiveListening]);
+
+  const handleClearAllSessions = useCallback(() => {
+    stopSpeaking();
+    stopActiveListening();
+    setNoticeText(null);
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith('deepdivesam.predict.')) keysToRemove.push(key);
+      }
+      for (const key of keysToRemove) window.localStorage.removeItem(key);
+    } catch {
+      // Ignore storage access errors
+    }
+    setState(agent.clearSessions());
+    setOpenSheet(null);
+  }, [agent, stopActiveListening]);
+
   const handleReignite = async (item: ReignitionItem) => {
     agent.completeReignition(item.id);
     setState(agent.setActiveSession(item.sessionId));
@@ -303,7 +329,9 @@ export function App() {
         <TopBar
           profile={state.profile}
           bragCount={state.bragCards.length}
+          hasActiveSession={Boolean(activeSession)}
           autoSpeak={autoSpeak}
+          onNewChat={handleNewChat}
           onToggleAutoSpeak={() => {
             setAutoSpeak((prev) => {
               if (prev) stopSpeaking();
@@ -371,10 +399,7 @@ export function App() {
                     <button
                       type="button"
                       className="primary-btn"
-                      onClick={() => {
-                        setState(agent.setActiveSession(null));
-                        setOpenSheet(null);
-                      }}
+                      onClick={handleNewChat}
                     >
                       <Plus size={15} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />
                       새 탐구 대화 시작
@@ -387,19 +412,29 @@ export function App() {
                         </p>
                       ) : (
                         state.sessions.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            className={`thread-item ${
-                              activeSession?.id === s.id ? 'thread-item-active' : ''
-                            }`}
-                            onClick={() => {
-                              setState(agent.setActiveSession(s.id));
-                              setOpenSheet(null);
-                            }}
-                          >
-                            <span>{s.title}</span>
-                          </button>
+                          <div key={s.id} className="thread-row">
+                            <button
+                              type="button"
+                              className={`thread-item ${
+                                activeSession?.id === s.id ? 'thread-item-active' : ''
+                              }`}
+                              onClick={() => {
+                                setState(agent.setActiveSession(s.id));
+                                setOpenSheet(null);
+                              }}
+                            >
+                              <span>{s.title}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="replay-audio-btn"
+                              onClick={() => setState(agent.deleteSession(s.id))}
+                              aria-label={`${s.title} 대화 삭제`}
+                              title="대화 삭제"
+                            >
+                              <Trash2 size={15} aria-hidden="true" />
+                            </button>
+                          </div>
                         ))
                       )}
                     </div>
@@ -448,13 +483,26 @@ export function App() {
               </div>
 
               <div className="sheet-footer">
-                {engineLine}
-                {engineStatus.routing && (
-                  <span>
-                    {' '}
-                    · 최근 라우팅: {engineStatus.routing.tier.toUpperCase()} (
-                    {engineStatus.routing.model})
-                  </span>
+                {openSheet === 'threads' && state.sessions.length > 0 ? (
+                  <button
+                    type="button"
+                    className="text-action-btn"
+                    onClick={handleClearAllSessions}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>대화 기록 모두 비우기</span>
+                  </button>
+                ) : (
+                  <>
+                    {engineLine}
+                    {engineStatus.routing && (
+                      <span>
+                        {' '}
+                        · 최근 라우팅: {engineStatus.routing.tier.toUpperCase()} (
+                        {engineStatus.routing.model})
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </aside>

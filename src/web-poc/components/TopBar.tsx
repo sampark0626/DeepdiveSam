@@ -2,6 +2,7 @@ import {
   Bookmark,
   Headphones,
   MessageSquare,
+  Plus,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -10,7 +11,9 @@ import type { LearnerProfile } from '../../agent-core/index.ts';
 interface TopBarProps {
   profile: LearnerProfile;
   bragCount: number;
+  hasActiveSession: boolean;
   autoSpeak: boolean;
+  onNewChat: () => void;
   onToggleAutoSpeak: () => void;
   onOpenThreads: () => void;
   onOpenVault: () => void;
@@ -20,7 +23,9 @@ interface TopBarProps {
 export function TopBar({
   profile,
   bragCount,
+  hasActiveSession,
   autoSpeak,
+  onNewChat,
   onToggleAutoSpeak,
   onOpenThreads,
   onOpenVault,
@@ -29,7 +34,13 @@ export function TopBar({
   return (
     <header className="chat-header">
       <div className="chat-header-main">
-        <div className="mentor-identity">
+        <button
+          type="button"
+          className="mentor-identity-btn"
+          onClick={onNewChat}
+          aria-label="새 탐구 대화 시작"
+          title="새 대화 시작"
+        >
           <div className="mentor-avatar" aria-hidden="true">
             S
           </div>
@@ -41,9 +52,22 @@ export function TopBar({
               연속 {profile.streakDays}일 · 도감 {bragCount}
             </p>
           </div>
-        </div>
+        </button>
 
         <div className="header-actions">
+          {hasActiveSession && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onNewChat}
+              aria-label="새 탐구 대화 시작"
+              title="새 대화"
+            >
+              <Plus size={16} aria-hidden="true" />
+              <span className="header-label-hide-xs">새 대화</span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`icon-btn ${autoSpeak ? 'icon-btn-active' : ''}`}

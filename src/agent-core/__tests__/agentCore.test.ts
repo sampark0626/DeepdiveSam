@@ -337,4 +337,29 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     const agent = new DeepDiveAgent(resilient, new InMemoryStore());
     await expect(agent.startSession('아파시멘토')).rejects.toThrow('잠시 AI 응답이 지연');
   });
+
+  it('deletes a single session with its artifacts and clears all sessions cleanly', async () => {
+    const store = new InMemoryStore();
+    const agent = new DeepDiveAgent(new LocalPocProvider(), store);
+
+    const s1 = await agent.startSession('와인 아파시멘토');
+    await agent.sendTurn(s1.session.id, '원리');
+    await agent.sendTurn(s1.session.id, '비교');
+    await agent.sendTurn(s1.session.id, '뽐내기');
+    const s2 = await agent.startSession('축구 커브볼');
+
+    expect(agent.getState().sessions.length).toBe(2);
+    expect(agent.getState().bragCards.length).toBe(1);
+
+    const afterDelete = agent.deleteSession(s1.session.id);
+    expect(afterDelete.sessions.length).toBe(1);
+    expect(afterDelete.sessions[0]?.id).toBe(s2.session.id);
+    expect(afterDelete.bragCards.length).toBe(0);
+    expect(afterDelete.activeSessionId).toBe(s2.session.id);
+
+    const afterClear = agent.clearSessions();
+    expect(afterClear.sessions.length).toBe(0);
+    expect(afterClear.activeSessionId).toBeNull();
+    expect(afterClear.nodes.length).toBe(0);
+  });
 });
