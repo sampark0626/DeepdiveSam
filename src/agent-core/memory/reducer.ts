@@ -59,13 +59,24 @@ export function applyMemoryPatch(
   const topicTitle = session?.title ?? '새 탐구';
   const todayDate = toDateKey(nowIso);
 
-  const nextSessions = patch.planUpdate
-    ? state.sessions.map((s) =>
-        s.id === sessionId
-          ? { ...s, plan: patch.planUpdate ?? s.plan, updatedAtIso: nowIso }
-          : s,
-      )
-    : state.sessions;
+  const nextTitle =
+    patch.sessionTitleUpdate && patch.sessionTitleUpdate.trim()
+      ? patch.sessionTitleUpdate.trim().slice(0, 36)
+      : undefined;
+
+  const nextSessions =
+    patch.planUpdate || nextTitle
+      ? state.sessions.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                title: nextTitle ?? s.title,
+                plan: patch.planUpdate ?? s.plan,
+                updatedAtIso: nowIso,
+              }
+            : s,
+        )
+      : state.sessions;
 
   const existingNodeIds = new Set(state.nodes.map((n) => n.id));
   const addedNodes = (patch.addNodes ?? [])

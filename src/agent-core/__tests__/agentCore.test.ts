@@ -274,4 +274,67 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     expect(prompt).toContain('[Voice Conversation Mode]');
     expect(prompt).toContain('TTS');
   });
+
+  it('normalizes alias predict fields, rejects empty placeholders, and refuses silent fallback on 502', async () => {
+    const aliased = normalizeAgentTurnOutput(
+      {
+        move: 'predict_before_reveal',
+        replyText: '질문해 볼게요.',
+        blocks: [
+          {
+            type: 'predict',
+            question: '아파시멘토의 특징은?',
+            choices: ['포도를 건조해 농축', '바로 압착해 여과'],
+            answer: '포도를 건조해 농축',
+            explanation: '수분을 증발시켜 당분과 향을 응축하는 공법입니다.',
+          },
+          {
+            type: 'predict',
+            prompt: '빈 블록은 버려져야 함',
+            options: [{ id: 'x1' }, { id: 'x2' }],
+          },
+        ],
+      },
+      'predict_before_reveal',
+      '아파시멘토',
+      'adult',
+    );
+    expect(aliased.blocks.length).toBe(1);
+    if (aliased.blocks[0]?.type === 'predict') {
+      expect(aliased.blocks[0].options[0]?.label).toBe('포도를 건조해 농축');
+      expect(aliased.blocks[0].twistExplanation).toContain('수분을 증발');
+    }
+
+    const s0 = createInitialState('adult');
+    const updated = applyMemoryPatch(
+      {
+        ...s0,
+        sessions: [
+          {
+            id: 's-title',
+            title: '어제 아팠 시 멘터',
+            createdAtIso: '2027-01-01T00:00:00.000Z',
+            updatedAtIso: '2027-01-01T00:00:00.000Z',
+            inferredAudience: 'adult',
+            plan: null,
+            messages: [],
+          },
+        ],
+      },
+      's-title',
+      { sessionTitleUpdate: '아파시멘토 와인 탐구' },
+      '2027-01-01T00:01:00.000Z',
+    );
+    expect(updated.sessions[0]?.title).toBe('아파시멘토 와인 탐구');
+
+    const fail502: LLMProvider = {
+      id: 'mock-502',
+      async generateTurn() {
+        throw new AgentHttpError('Bad gateway', 502, 'GENERATION_FAILED');
+      },
+    };
+    const resilient = new ResilientAgentProvider(fail502, new LocalPocProvider());
+    const agent = new DeepDiveAgent(resilient, new InMemoryStore());
+    await expect(agent.startSession('아파시멘토')).rejects.toThrow('잠시 AI 응답이 지연');
+  });
 });

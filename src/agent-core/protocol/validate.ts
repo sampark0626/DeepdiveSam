@@ -47,43 +47,95 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
   const obj = raw as Record<string, unknown>;
   const type = obj.type;
 
-  if (type === 'co_plan' && Array.isArray(obj.options)) {
-    const options = obj.options
-      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
-      .map((o, idx) => ({
-        id: asString(o.id, `opt-${idx + 1}`),
-        label: asString(o.label, `탐구 방향 ${idx + 1}`),
-        hook: asString(o.hook, '가볍게 이어서 탐구'),
-        recommendedTier: asTier(o.recommendedTier),
-        recommendedMove: asMove(o.recommendedMove),
-      }))
+  if (type === 'co_plan') {
+    const rawOptions = Array.isArray(obj.options)
+      ? obj.options
+      : Array.isArray(obj.choices)
+        ? obj.choices
+        : [];
+    const options = rawOptions
+      .map((item, idx) => {
+        if (typeof item === 'string') {
+          const label = item.trim();
+          return label ? { id: `opt-${idx + 1}`, label, hook: '' } : null;
+        }
+        if (!item || typeof item !== 'object') return null;
+        const o = item as Record<string, unknown>;
+        const label = asString(o.label) || asString(o.title) || asString(o.text);
+        if (!label) return null;
+        const hook =
+          asString(o.hook) || asString(o.description) || asString(o.subtitle);
+        return {
+          id: asString(o.id, `opt-${idx + 1}`),
+          label,
+          hook,
+          recommendedTier: asTier(o.recommendedTier),
+          recommendedMove: asMove(o.recommendedMove),
+        };
+      })
+      .filter((o): o is NonNullable<typeof o> => o !== null)
       .slice(0, 3);
-    if (options.length === 0) return null;
+    if (options.length < 2) return null;
     return {
       type: 'co_plan',
-      question: asString(obj.question, '어느 각도부터 파고들어 볼까요?'),
+      question:
+        asString(obj.question) ||
+        asString(obj.prompt) ||
+        '어느 각도부터 파고들어 볼까요?',
       options,
     };
   }
 
-  if (type === 'predict' && Array.isArray(obj.options)) {
-    const options = obj.options
-      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
-      .map((o, idx) => ({
-        id: asString(o.id, `p-${idx + 1}`),
-        label: asString(o.label, `선택지 ${idx + 1}`),
-      }))
+  if (type === 'predict') {
+    const rawOptions = Array.isArray(obj.options)
+      ? obj.options
+      : Array.isArray(obj.choices)
+        ? obj.choices
+        : [];
+    const options = rawOptions
+      .map((item, idx) => {
+        if (typeof item === 'string') {
+          const label = item.trim();
+          return label ? { id: `p-${idx + 1}`, label } : null;
+        }
+        if (!item || typeof item !== 'object') return null;
+        const o = item as Record<string, unknown>;
+        const label = asString(o.label) || asString(o.text) || asString(o.title);
+        if (!label) return null;
+        return {
+          id: asString(o.id, `p-${idx + 1}`),
+          label,
+        };
+      })
+      .filter((o): o is NonNullable<typeof o> => o !== null)
       .slice(0, 4);
-    if (options.length < 2) return null;
-    const correctOptionId = asString(obj.correctOptionId, options[0].id);
+
+    const twistExplanation =
+      asString(obj.twistExplanation) ||
+      asString(obj.explanation) ||
+      asString(obj.reveal) ||
+      asString(obj.answerExplanation);
+
+    if (options.length < 2 || !twistExplanation) return null;
+
+    const correctOptionId =
+      asString(obj.correctOptionId) ||
+      asString(obj.correctId) ||
+      asString(obj.answer) ||
+      options[0].id;
+    const resolvedCorrectId =
+      options.find((o) => o.id === correctOptionId || o.label === correctOptionId)?.id ??
+      options[0].id;
+
     return {
       type: 'predict',
-      prompt: asString(obj.prompt, '3초만 직관으로 찍어보세요'),
+      prompt:
+        asString(obj.prompt) ||
+        asString(obj.question) ||
+        '3초만 직관으로 골라보세요',
       options,
-      correctOptionId: options.some((o) => o.id === correctOptionId)
-        ? correctOptionId
-        : options[0].id,
-      twistExplanation: asString(obj.twistExplanation, '직관과 다른 핵심 원리가 숨어 있습니다.'),
+      correctOptionId: resolvedCorrectId,
+      twistExplanation,
     };
   }
 
@@ -92,7 +144,7 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
     const rows = obj.rows
       .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
       .map((r) => ({
-        dimension: asString(r.dimension, '비교 축'),
+        dimension: asString(r.dimension) || asString(r.label) || '비교 축',
         values: Array.isArray(r.values)
           ? r.values.map((v) => asString(v, '-')).slice(0, items.length)
           : [],
@@ -104,7 +156,10 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
       title: asString(obj.title, '핵심 대조표'),
       items,
       rows,
-      keyTakeaway: asString(obj.keyTakeaway, '비슷한 대상을 나란히 비교하면 핵심 차이가 보입니다.'),
+      keyTakeaway:
+        asString(obj.keyTakeaway) ||
+        asString(obj.takeaway) ||
+        '비슷한 대상을 나란히 비교하면 핵심 차이가 선명해집니다.',
     };
   }
 
@@ -124,11 +179,13 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
   }
 
   if (type === 'calibration') {
+    const benchmark = asString(obj.benchmark) || asString(obj.reference);
+    if (!benchmark) return null;
     return {
       type: 'calibration',
-      prompt: asString(obj.prompt, '내 생각을 먼저 한 줄 남겨 보세요'),
+      prompt: asString(obj.prompt) || asString(obj.question) || '내 생각을 먼저 한 줄 남겨 보세요',
       placeholder: asString(obj.placeholder, '예: 내가 주목한 포인트 한 줄'),
-      benchmark: asString(obj.benchmark, '전문가 기준과 비교해 보면 관찰 축이 더 선명해집니다.'),
+      benchmark,
     };
   }
 
@@ -140,17 +197,17 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
         : isChild
           ? 'reverse_quiz'
           : 'flex_line';
-    const script = asString(obj.script);
+    const script = asString(obj.script) || asString(obj.text) || asString(obj.line);
     if (!script) return null;
     return {
       type: 'brag',
       mode,
-      headline: asString(
-        obj.headline,
-        mode === 'reverse_quiz'
+      headline:
+        asString(obj.headline) ||
+        asString(obj.title) ||
+        (mode === 'reverse_quiz'
           ? '가족·친구한테 바로 내볼 반전 퀴즈'
-          : '대화에서 자연스럽게 꺼내는 한 마디',
-      ),
+          : '대화에서 자연스럽게 꺼내는 한 마디'),
       script,
       answerReveal: asString(obj.answerReveal) || undefined,
     };
@@ -163,6 +220,11 @@ function normalizeMemoryPatch(raw: unknown, topicTitle: string): MemoryPatch {
   if (!raw || typeof raw !== 'object') return {};
   const obj = raw as Record<string, unknown>;
   const patch: MemoryPatch = {};
+
+  const titleUpdate = asString(obj.sessionTitleUpdate);
+  if (titleUpdate) {
+    patch.sessionTitleUpdate = titleUpdate.slice(0, 36);
+  }
 
   if (obj.planUpdate && typeof obj.planUpdate === 'object') {
     const p = obj.planUpdate as Record<string, unknown>;
@@ -230,11 +292,11 @@ function normalizeMemoryPatch(raw: unknown, topicTitle: string): MemoryPatch {
 
   if (obj.addBragCard && typeof obj.addBragCard === 'object') {
     const b = obj.addBragCard as Record<string, unknown>;
-    const script = asString(b.script);
+    const script = asString(b.script) || asString(b.text);
     if (script) {
       patch.addBragCard = {
         mode: b.mode === 'reverse_quiz' ? 'reverse_quiz' : 'flex_line',
-        headline: asString(b.headline, '한 마디 뽐내기'),
+        headline: asString(b.headline) || asString(b.title) || '한 마디 뽐내기',
         script,
         answerReveal: asString(b.answerReveal) || undefined,
       };
@@ -290,7 +352,7 @@ export function normalizeAgentTurnOutput(
         .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
         .map((h, idx) => ({
           id: asString(h.id, `hook-${idx + 1}`),
-          label: asString(h.label),
+          label: asString(h.label) || asString(h.title) || asString(h.text),
           tease: asString(h.tease, '다음 가지'),
           recommendedTier: asTier(h.recommendedTier),
           recommendedMove: asMove(h.recommendedMove),

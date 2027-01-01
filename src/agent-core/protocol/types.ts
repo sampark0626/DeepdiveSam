@@ -258,6 +258,7 @@ export interface AgentWorkspaceState {
 }
 
 export interface MemoryPatch {
+  sessionTitleUpdate?: string;
   planUpdate?: LearningPlan;
   addNodes?: Omit<KnowledgeNode, 'sessionId' | 'createdAtIso'>[];
   addEdges?: KnowledgeEdge[];

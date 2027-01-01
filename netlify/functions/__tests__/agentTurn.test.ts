@@ -300,4 +300,48 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     const data = (await res.json()) as { _meta: { transcript?: string } };
     expect(data._meta.transcript).toBe('와인은 왜 병을 눕혀서 보관해?');
   });
+
+  it('retries on mid model when frontier generation throws or times out', async () => {
+    const calls: GenerateTextArgs[] = [];
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          routingHint: {
+            tier: 'frontier',
+            move: 'co_plan',
+            source: 'frontier_lookahead',
+          },
+        }),
+      ),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateText: async (args) => {
+        calls.push(args);
+        if (args.tier === 'frontier') {
+          throw new Error('AbortError: timed out');
+        }
+        return JSON.stringify({
+          move: 'co_plan',
+          replyText: '고속 중급 모델로 바로 이어서 답해드릴게요.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '다음 질문 1', tease: '원리' },
+            { id: 'h2', label: '다음 질문 2', tease: '비교' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls.length).toBe(2);
+    expect(calls[0]?.tier).toBe('frontier');
+    expect(calls[1]?.tier).toBe('mid');
+    const data = (await res.json()) as { _meta: { model: string; routing: { tier: string } } };
+    expect(data._meta.routing.tier).toBe('mid');
+    expect(data._meta.model).toBe(DEFAULT_TIER_MODELS.mid);
+  });
 });

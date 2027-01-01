@@ -37,6 +37,7 @@ export interface MultimodalPart {
 
 export interface GenerateTextArgs {
   model: string;
+  tier: ModelTier;
   systemInstruction?: string;
   parts: MultimodalPart[];
   jsonMode: boolean;
@@ -116,16 +117,28 @@ function buildMainUserParts(
 async function defaultGenerateText(args: GenerateTextArgs): Promise<string> {
   // Official SDK with zero args automatically uses Netlify AI Gateway injected env vars.
   const ai = new GoogleGenAI({});
-  const response = await ai.models.generateContent({
-    model: args.model,
-    contents: [{ role: 'user', parts: args.parts }],
-    config: {
-      ...(args.systemInstruction ? { systemInstruction: args.systemInstruction } : {}),
-      ...(args.jsonMode ? { responseMimeType: 'application/json' } : {}),
-      temperature: args.jsonMode ? 0.5 : 0.4,
-    },
-  });
-  return response.text ?? (args.jsonMode ? '{}' : '');
+  const thinkingBudget = args.tier === 'frontier' ? 512 : 0;
+
+  const controller = new AbortController();
+  const timeoutMs = args.tier === 'frontier' ? 18000 : 12000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await ai.models.generateContent({
+      model: args.model,
+      contents: [{ role: 'user', parts: args.parts }],
+      config: {
+        ...(args.systemInstruction ? { systemInstruction: args.systemInstruction } : {}),
+        ...(args.jsonMode ? { responseMimeType: 'application/json' } : {}),
+        thinkingConfig: { thinkingBudget },
+        temperature: args.jsonMode ? 0.5 : 0.4,
+        abortSignal: controller.signal,
+      },
+    });
+    return response.text ?? (args.jsonMode ? '{}' : '');
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function handleAgentTurn(
@@ -188,6 +201,7 @@ export async function handleAgentTurn(
         const transcribed = (
           await generateText({
             model: liteModel,
+            tier: 'lite',
             parts: [
               {
                 text: '이 음성 녹음을 들리는 그대로 자연스러운 한국어 문장으로만 받아 적어 주세요. 다른 설명이나 따옴표는 붙이지 마세요.',
@@ -242,6 +256,7 @@ export async function handleAgentTurn(
 
       extractedContextText = await generateText({
         model: midModel,
+        tier: 'mid',
         parts: frameParts,
         jsonMode: false,
       });
@@ -277,6 +292,7 @@ export async function handleAgentTurn(
 
       const routerRaw = await generateText({
         model: liteModel,
+        tier: 'lite',
         parts: routerParts,
         jsonMode: true,
       });
@@ -301,6 +317,7 @@ export async function handleAgentTurn(
 
         extractedContextText = await generateText({
           model: liteModel,
+          tier: 'lite',
           parts: ocrParts,
           jsonMode: false,
         });
@@ -317,17 +334,51 @@ export async function handleAgentTurn(
       extractedContextText,
     });
 
-    const rawText = await generateText({
-      model: decision.model,
-      systemInstruction: body.systemPrompt,
-      parts: finalParts,
-      jsonMode: true,
-    });
+    const effectiveMove = decision.recommendedMove ?? body.targetMove;
+    const dynamicSystemInstruction = [
+      body.systemPrompt,
+      '',
+      '[Dynamic Turn Override]',
+      `- Use audience tone: ${decision.inferredAudience}`,
+      `- Use pedagogical move: ${effectiveMove}`,
+      `- Routing rationale: ${decision.reason}`,
+      `- Respond directly to the user message and emit REAL, concrete blocks matching "${effectiveMove}".`,
+    ].join('\n');
+
+    let rawText: string;
+    try {
+      rawText = await generateText({
+        model: decision.model,
+        tier: decision.tier,
+        systemInstruction: dynamicSystemInstruction,
+        parts: finalParts,
+        jsonMode: true,
+      });
+    } catch (primaryErr) {
+      if (decision.tier === 'frontier') {
+        // Server-side fast fallback to mid model so the user still gets a real AI reply
+        decision = {
+          ...decision,
+          tier: 'mid',
+          model: midModel,
+          reason: `${decision.reason} (고속 중급 전환)`,
+        };
+        rawText = await generateText({
+          model: midModel,
+          tier: 'mid',
+          systemInstruction: dynamicSystemInstruction,
+          parts: finalParts,
+          jsonMode: true,
+        });
+      } else {
+        throw primaryErr;
+      }
+    }
 
     const parsed = JSON.parse(stripJsonFences(rawText)) as unknown;
     const normalized = normalizeAgentTurnOutput(
       parsed,
-      decision.recommendedMove ?? body.targetMove,
+      effectiveMove,
       body.session.title || effectiveUserText,
       decision.inferredAudience,
     );
