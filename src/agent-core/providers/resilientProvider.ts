@@ -1,13 +1,15 @@
 import type {
   AgentTurnInput,
-  AgentTurnOutput,
+  AgentTurnResponseWithMeta,
   LLMProvider,
+  RoutingDecision,
 } from '../protocol/types.ts';
-import { AgentHttpError, type AgentTurnResponseWithMeta } from './httpProvider.ts';
+import { AgentHttpError } from './httpProvider.ts';
 
 export interface ProviderRuntimeStatus {
   mode: 'pending' | 'live' | 'local-fallback';
   model?: string;
+  routing?: RoutingDecision;
   reason?: string;
 }
 
@@ -42,12 +44,13 @@ export class ResilientAgentProvider implements LLMProvider {
     this.onStatusChange?.(next);
   }
 
-  async generateTurn(input: AgentTurnInput): Promise<AgentTurnOutput> {
+  async generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta> {
     try {
-      const res = (await this.primary.generateTurn(input)) as AgentTurnResponseWithMeta;
+      const res = await this.primary.generateTurn(input);
       this.updateStatus({
         mode: 'live',
-        model: res._meta?.model ?? 'gemini-3-flash-preview',
+        model: res._meta?.model ?? res._meta?.routing?.model,
+        routing: res._meta?.routing,
       });
       return res;
     } catch (err) {
@@ -60,11 +63,14 @@ export class ResilientAgentProvider implements LLMProvider {
           ? err.code ?? `HTTP ${err.status}`
           : 'LOCAL_DEV_OFFLINE';
 
+      const fallbackRes = await this.fallback.generateTurn(input);
       this.updateStatus({
         mode: 'local-fallback',
+        model: fallbackRes._meta?.model,
+        routing: fallbackRes._meta?.routing,
         reason,
       });
-      return this.fallback.generateTurn(input);
+      return fallbackRes;
     }
   }
 }

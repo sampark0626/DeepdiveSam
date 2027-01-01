@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   AgentHttpError,
   applyMemoryPatch,
+  buildAgentSystemPrompt,
   createInitialState,
   DeepDiveAgent,
+  inferAudienceHeuristic,
   LocalPocProvider,
   normalizeAgentTurnOutput,
+  parseMicroRouterDecision,
   ResilientAgentProvider,
   stripJsonFences,
   type AgentTurnInput,
@@ -56,12 +59,16 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     expect(state.profile.totalMicroDives).toBe(4);
   });
 
-  it('switches brag card mode to reverse_quiz for elementary age presets', async () => {
+  it('infers child audience from question phrasing and produces reverse_quiz automatically', async () => {
+    expect(inferAudienceHeuristic('구름은 물인데 왜 안 떨어져? 쉽게 알려줘')).toBe('child');
+    expect(inferAudienceHeuristic('중학생 수행평가용으로 정리해줘')).toBe('teen');
+    expect(inferAudienceHeuristic('아마로네와 아파시멘토의 구조적 차이')).toBe('adult');
+
     const store = new InMemoryStore();
     const agent = new DeepDiveAgent(new LocalPocProvider(), store);
-    agent.setAgePreset('elementary_high');
 
-    const start = await agent.startSession('야구 커브볼은 왜 휘어질까?');
+    const start = await agent.startSession('구름은 물인데 왜 안 떨어져? 쉽게 알려줘');
+    expect(start.session.inferredAudience).toBe('child');
     await agent.sendTurn(start.session.id, '숨은 원리 추리하기');
     await agent.sendTurn(start.session.id, '비슷한 짝꿍이랑 비교');
     const t4 = await agent.sendTurn(start.session.id, '가족 퀴즈 카드 받기');
@@ -84,7 +91,7 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
           title: '바흐의 푸가',
           createdAtIso: '2027-01-01T00:00:00.000Z',
           updatedAtIso: '2027-01-01T00:00:00.000Z',
-          agePresetAtStart: 'adult',
+          inferredAudience: 'adult',
           plan: null,
           messages: [],
         },
@@ -133,7 +140,7 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
   it('normalizes fenced and partial LLM JSON safely', () => {
     const fenced = '```json\n{"replyText":"짧은 핵심 설명입니다.","blocks":[{"type":"brag","script":"한 줄 뽐내기"}]}\n```';
     const parsed = JSON.parse(stripJsonFences(fenced)) as unknown;
-    const out = normalizeAgentTurnOutput(parsed, 'brag_card', '커피 산미', 'elementary_high');
+    const out = normalizeAgentTurnOutput(parsed, 'brag_card', '커피 산미', 'child');
 
     expect(out.move).toBe('brag_card');
     expect(out.branchHooks.length).toBeGreaterThanOrEqual(2);
@@ -157,5 +164,114 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     expect(res.turnOutput.move).toBe('co_plan');
     expect(resilient.getStatus().mode).toBe('local-fallback');
     expect(resilient.getStatus().reason).toBe('AI_GATEWAY_INACTIVE');
+  });
+
+  it('parses fenced micro-router JSON including inferredAudience and falls back cleanly', () => {
+    const valid = parseMicroRouterDecision(
+      '```json\n{"tier":"frontier","modality":"image_aesthetic","needsCascade":false,"inferredAudience":"child","recommendedMove":"contrast_cases","reason":"구도 비평 필요"}\n```',
+      { hasImage: true, hasVideoKeyframes: false },
+    );
+    expect(valid.tier).toBe('frontier');
+    expect(valid.model).toBe('gemini-3.1-pro-preview');
+    expect(valid.modality).toBe('image_aesthetic');
+    expect(valid.needsCascade).toBe(false);
+    expect(valid.inferredAudience).toBe('child');
+    expect(valid.recommendedMove).toBe('contrast_cases');
+
+    const fallback = parseMicroRouterDecision('not json', {
+      hasImage: false,
+      hasVideoKeyframes: true,
+      userText: '쉽게 설명해줘',
+    });
+    expect(fallback.tier).toBe('frontier');
+    expect(fallback.modality).toBe('video_keyframes');
+    expect(fallback.needsCascade).toBe(true);
+    expect(fallback.inferredAudience).toBe('child');
+  });
+
+  it('preserves lookahead recommendedTier and handles videoKeyframes in DeepDiveAgent', async () => {
+    const normalized = normalizeAgentTurnOutput(
+      {
+        move: 'co_plan',
+        replyText: '어느 각도로 파볼까요?',
+        blocks: [
+          {
+            type: 'co_plan',
+            question: '방향 선택',
+            options: [
+              {
+                id: 'o1',
+                label: '원리 파헤치기',
+                hook: '반전 포인트',
+                recommendedTier: 'frontier',
+                recommendedMove: 'contrast_cases',
+              },
+            ],
+          },
+        ],
+        branchHooks: [
+          {
+            id: 'h1',
+            label: '빠른 팩트만 보기',
+            tease: '요약',
+            recommendedTier: 'lite',
+            recommendedMove: 'brag_card',
+          },
+          {
+            id: 'h2',
+            label: '비교 안목 키우기',
+            tease: '대조',
+            recommendedTier: 'mid',
+            recommendedMove: 'contrast_cases',
+          },
+        ],
+      },
+      'co_plan',
+      '테니스 포핸드',
+      'adult',
+    );
+
+    if (normalized.blocks[0]?.type === 'co_plan') {
+      expect(normalized.blocks[0].options[0]?.recommendedTier).toBe('frontier');
+      expect(normalized.blocks[0].options[0]?.recommendedMove).toBe('contrast_cases');
+    }
+    expect(normalized.branchHooks[0]?.recommendedTier).toBe('lite');
+    expect(normalized.branchHooks[1]?.recommendedTier).toBe('mid');
+
+    const agent = new DeepDiveAgent(new LocalPocProvider(), new InMemoryStore());
+    const start = await agent.startSession('축구 인사이드 킥', {
+      videoKeyframes: {
+        name: 'kick.mp4',
+        durationSec: 4.2,
+        frames: [
+          { timestampSec: 0.4, mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,AA==' },
+          { timestampSec: 2.0, mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,BB==' },
+        ],
+      },
+    });
+    expect(start.turnOutput._meta?.routing?.modality).toBe('video_keyframes');
+    expect(start.session.messages[0]?.videoKeyframes?.frames.length).toBe(2);
+    expect(start.session.messages[1]?.routing?.source).toBe('video_cascade');
+  });
+
+  it('includes spoken-brevity instructions when voiceMode is enabled', () => {
+    const base = createInitialState('adult');
+    const prompt = buildAgentSystemPrompt(
+      base.profile,
+      {
+        id: 's-voice',
+        title: '음성 테스트',
+        createdAtIso: '2027-01-01T00:00:00.000Z',
+        updatedAtIso: '2027-01-01T00:00:00.000Z',
+        inferredAudience: 'adult',
+        plan: null,
+        messages: [],
+      },
+      'co_plan',
+      undefined,
+      { voiceMode: true },
+    );
+    expect(prompt).toContain('[Voice Conversation Mode]');
+    expect(prompt).toContain('TTS');
   });
 });

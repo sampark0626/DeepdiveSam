@@ -1,13 +1,13 @@
 import type {
-  AgePreset,
   AgentWorkspaceState,
+  AudienceLevel,
   MemoryPatch,
 } from '../protocol/types.ts';
 
-export function createInitialState(agePreset: AgePreset = 'adult'): AgentWorkspaceState {
+export function createInitialState(defaultAudience: AudienceLevel = 'adult'): AgentWorkspaceState {
   return {
     profile: {
-      agePreset,
+      defaultAudience,
       inferredDepth: 'explorer',
       preferredDelivery: 'balanced',
       streakDays: 0,

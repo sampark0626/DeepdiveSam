@@ -1,11 +1,14 @@
 import { Check, Copy, Sparkles } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import type { InteractiveBlock } from '../../agent-core/index.ts';
+import type {
+  InteractiveBlock,
+  RoutingHint,
+} from '../../agent-core/index.ts';
 
 interface InteractiveBlockViewProps {
   block: InteractiveBlock;
   disabled?: boolean;
-  onQuickAction: (text: string, optionId?: string) => void;
+  onQuickAction: (text: string, optionId?: string, routingHint?: RoutingHint) => void;
 }
 
 export function InteractiveBlockView({
@@ -13,7 +16,16 @@ export function InteractiveBlockView({
   disabled,
   onQuickAction,
 }: InteractiveBlockViewProps) {
-  const [selectedPredictId, setSelectedPredictId] = useState<string | null>(null);
+  const predictStorageKey =
+    block.type === 'predict' ? `deepdivesam.predict.${block.prompt}` : '';
+  const [selectedPredictId, setSelectedPredictId] = useState<string | null>(() => {
+    if (!predictStorageKey) return null;
+    try {
+      return window.localStorage.getItem(predictStorageKey);
+    } catch {
+      return null;
+    }
+  });
   const [calibrationText, setCalibrationText] = useState('');
   const [calibrationSubmitted, setCalibrationSubmitted] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -29,7 +41,19 @@ export function InteractiveBlockView({
               type="button"
               className="choice-btn"
               disabled={disabled}
-              onClick={() => onQuickAction(opt.label, opt.id)}
+              onClick={() =>
+                onQuickAction(
+                  opt.label,
+                  opt.id,
+                  opt.recommendedTier
+                    ? {
+                        tier: opt.recommendedTier,
+                        move: opt.recommendedMove,
+                        source: 'frontier_lookahead',
+                      }
+                    : undefined,
+                )
+              }
             >
               <span className="choice-label">{opt.label}</span>
               <span className="choice-sub">{opt.hook}</span>
@@ -52,7 +76,16 @@ export function InteractiveBlockView({
               type="button"
               className={`choice-btn ${selectedPredictId === opt.id ? 'choice-btn-selected' : ''}`}
               disabled={Boolean(selectedPredictId)}
-              onClick={() => setSelectedPredictId(opt.id)}
+              onClick={() => {
+                setSelectedPredictId(opt.id);
+                if (predictStorageKey) {
+                  try {
+                    window.localStorage.setItem(predictStorageKey, opt.id);
+                  } catch {
+                    // Ignore storage quota errors
+                  }
+                }
+              }}
             >
               <span className="choice-label">{opt.label}</span>
             </button>

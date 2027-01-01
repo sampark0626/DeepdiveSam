@@ -1,9 +1,10 @@
 import type {
-  AgePreset,
   AgentTurnOutput,
+  AudienceLevel,
   BranchHook,
   InteractiveBlock,
   MemoryPatch,
+  ModelTier,
   PedagogicalMove,
 } from './types.ts';
 
@@ -17,6 +18,8 @@ const VALID_MOVES = new Set<PedagogicalMove>([
   're_ignite',
 ]);
 
+const VALID_TIERS = new Set<ModelTier>(['lite', 'mid', 'frontier']);
+
 export function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
   const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -27,7 +30,19 @@ function asString(val: unknown, fallback = ''): string {
   return typeof val === 'string' && val.trim() ? val.trim() : fallback;
 }
 
-function normalizeBlock(raw: unknown, agePreset: AgePreset): InteractiveBlock | null {
+function asTier(val: unknown): ModelTier | undefined {
+  return typeof val === 'string' && VALID_TIERS.has(val as ModelTier)
+    ? (val as ModelTier)
+    : undefined;
+}
+
+function asMove(val: unknown): PedagogicalMove | undefined {
+  return typeof val === 'string' && VALID_MOVES.has(val as PedagogicalMove)
+    ? (val as PedagogicalMove)
+    : undefined;
+}
+
+function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const type = obj.type;
@@ -39,6 +54,8 @@ function normalizeBlock(raw: unknown, agePreset: AgePreset): InteractiveBlock | 
         id: asString(o.id, `opt-${idx + 1}`),
         label: asString(o.label, `탐구 방향 ${idx + 1}`),
         hook: asString(o.hook, '가볍게 이어서 탐구'),
+        recommendedTier: asTier(o.recommendedTier),
+        recommendedMove: asMove(o.recommendedMove),
       }))
       .slice(0, 3);
     if (options.length === 0) return null;
@@ -116,11 +133,11 @@ function normalizeBlock(raw: unknown, agePreset: AgePreset): InteractiveBlock | 
   }
 
   if (type === 'brag') {
-    const isKid = agePreset === 'elementary_low' || agePreset === 'elementary_high';
+    const isChild = audience === 'child';
     const mode =
       obj.mode === 'reverse_quiz' || obj.mode === 'flex_line'
         ? obj.mode
-        : isKid
+        : isChild
           ? 'reverse_quiz'
           : 'flex_line';
     const script = asString(obj.script);
@@ -249,7 +266,7 @@ export function normalizeAgentTurnOutput(
   raw: unknown,
   fallbackMove: PedagogicalMove,
   topicTitle: string,
-  agePreset: AgePreset,
+  audience: AudienceLevel,
 ): AgentTurnOutput {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const move =
@@ -264,7 +281,7 @@ export function normalizeAgentTurnOutput(
 
   const blocks: InteractiveBlock[] = Array.isArray(obj.blocks)
     ? obj.blocks
-        .map((b) => normalizeBlock(b, agePreset))
+        .map((b) => normalizeBlock(b, audience))
         .filter((b): b is InteractiveBlock => b !== null)
     : [];
 
@@ -275,6 +292,8 @@ export function normalizeAgentTurnOutput(
           id: asString(h.id, `hook-${idx + 1}`),
           label: asString(h.label),
           tease: asString(h.tease, '다음 가지'),
+          recommendedTier: asTier(h.recommendedTier),
+          recommendedMove: asMove(h.recommendedMove),
         }))
         .filter((h) => Boolean(h.label))
         .slice(0, 3)
@@ -289,11 +308,15 @@ export function normalizeAgentTurnOutput(
             id: 'hook-fallback-1',
             label: '비슷한 사례와 나란히 비교해 보기',
             tease: '대조 안목',
+            recommendedTier: 'mid' as const,
+            recommendedMove: 'contrast_cases' as const,
           },
           {
             id: 'hook-fallback-2',
             label: '바로 써먹을 한 마디 뽐내기 정리',
             tease: '도감 저장',
+            recommendedTier: 'lite' as const,
+            recommendedMove: 'brag_card' as const,
           },
         ].slice(0, 2);
 

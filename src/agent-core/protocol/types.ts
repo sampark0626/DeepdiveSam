@@ -1,8 +1,4 @@
-export type AgePreset =
-  | 'elementary_low'
-  | 'elementary_high'
-  | 'middle_high'
-  | 'adult';
+export type AudienceLevel = 'child' | 'teen' | 'adult';
 
 export type PedagogicalMove =
   | 'co_plan'
@@ -15,8 +11,51 @@ export type PedagogicalMove =
 
 export type DeliveryPreference = 'balanced' | 'contrast' | 'quiz' | 'action';
 
+export type ModelTier = 'lite' | 'mid' | 'frontier';
+
+export type InputModality =
+  | 'text'
+  | 'image_capture'
+  | 'image_aesthetic'
+  | 'video_keyframes';
+
+export type RoutingSource =
+  | 'frontier_lookahead'
+  | 'micro_ai_classifier'
+  | 'video_cascade'
+  | 'local_poc';
+
+export interface RoutingHint {
+  tier: ModelTier;
+  move?: PedagogicalMove;
+  source: 'frontier_lookahead';
+}
+
+export interface RoutingDecision {
+  tier: ModelTier;
+  model: string;
+  source: RoutingSource;
+  modality: InputModality;
+  needsCascade: boolean;
+  reason: string;
+  inferredAudience: AudienceLevel;
+  recommendedMove?: PedagogicalMove;
+}
+
+export interface VideoKeyframe {
+  timestampSec: number;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface VideoKeyframesAttachment {
+  name: string;
+  durationSec: number;
+  frames: VideoKeyframe[];
+}
+
 export interface LearnerProfile {
-  agePreset: AgePreset;
+  defaultAudience: AudienceLevel;
   inferredDepth: 'intro' | 'explorer' | 'connoisseur';
   preferredDelivery: DeliveryPreference;
   streakDays: number;
@@ -100,6 +139,8 @@ export interface CoPlanOption {
   id: string;
   label: string;
   hook: string;
+  recommendedTier?: ModelTier;
+  recommendedMove?: PedagogicalMove;
 }
 
 export interface CoPlanBlock {
@@ -166,6 +207,8 @@ export interface BranchHook {
   id: string;
   label: string;
   tease: string;
+  recommendedTier?: ModelTier;
+  recommendedMove?: PedagogicalMove;
 }
 
 export interface ImageAttachment {
@@ -174,12 +217,20 @@ export interface ImageAttachment {
   dataUrl: string;
 }
 
+export interface AudioClipAttachment {
+  mimeType: string;
+  dataUrl: string;
+  durationSec?: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'agent';
   text: string;
   image?: ImageAttachment;
+  videoKeyframes?: VideoKeyframesAttachment;
   move?: PedagogicalMove;
+  routing?: RoutingDecision;
   blocks?: InteractiveBlock[];
   branchHooks?: BranchHook[];
   createdAtIso: string;
@@ -190,7 +241,7 @@ export interface DeepDiveSession {
   title: string;
   createdAtIso: string;
   updatedAtIso: string;
-  agePresetAtStart: AgePreset;
+  inferredAudience: AudienceLevel;
   plan: LearningPlan | null;
   messages: ChatMessage[];
 }
@@ -223,7 +274,11 @@ export interface AgentTurnInput {
   sessionId: string;
   userText: string;
   image?: ImageAttachment;
+  videoKeyframes?: VideoKeyframesAttachment;
+  audioClip?: AudioClipAttachment;
+  voiceMode?: boolean;
   selectedOptionId?: string;
+  routingHint?: RoutingHint;
   targetMove: PedagogicalMove;
   profile: LearnerProfile;
   session: DeepDiveSession;
@@ -239,9 +294,18 @@ export interface AgentTurnOutput {
   memoryPatch: MemoryPatch;
 }
 
+export interface AgentTurnResponseWithMeta extends AgentTurnOutput {
+  _meta?: {
+    provider?: string;
+    model?: string;
+    routing?: RoutingDecision;
+    transcript?: string;
+  };
+}
+
 export interface LLMProvider {
   readonly id: string;
-  generateTurn(input: AgentTurnInput): Promise<AgentTurnOutput>;
+  generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta>;
 }
 
 export interface MemoryStore {

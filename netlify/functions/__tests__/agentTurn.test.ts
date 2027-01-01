@@ -1,22 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   createInitialState,
+  DEFAULT_TIER_MODELS,
   type AgentTurnInput,
 } from '../../../src/agent-core/index.ts';
-import { handleAgentTurn, type MultimodalPart } from '../agent-turn.mts';
+import {
+  handleAgentTurn,
+  type GenerateTextArgs,
+} from '../agent-turn.mts';
 
-function makeSampleInput(withImage = false): AgentTurnInput {
+function makeSampleInput(overrides?: Partial<AgentTurnInput>): AgentTurnInput {
   const base = createInitialState('adult');
   return {
     sessionId: 'sess-1',
     userText: '왜 커피는 식으면 더 시게 느껴질까?',
-    image: withImage
-      ? {
-          name: 'coffee.jpg',
-          mimeType: 'image/jpeg',
-          dataUrl: 'data:image/jpeg;base64,AAAA',
-        }
-      : undefined,
     targetMove: 'co_plan',
     profile: base.profile,
     session: {
@@ -24,15 +21,16 @@ function makeSampleInput(withImage = false): AgentTurnInput {
       title: '왜 커피는 식으면 더 시게 느껴질까?',
       createdAtIso: '2027-01-01T00:00:00.000Z',
       updatedAtIso: '2027-01-01T00:00:00.000Z',
-      agePresetAtStart: 'adult',
+      inferredAudience: 'adult',
       plan: null,
       messages: [],
     },
     systemPrompt: 'test system prompt',
+    ...overrides,
   };
 }
 
-describe('netlify/functions/agent-turn.mts', () => {
+describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
   it('returns 503 AI_GATEWAY_INACTIVE when gateway env vars are absent', async () => {
     const req = new Request('http://localhost/api/agent-turn', {
       method: 'POST',
@@ -56,53 +54,250 @@ describe('netlify/functions/agent-turn.mts', () => {
     expect(res.status).toBe(400);
   });
 
-  it('returns normalized JSON and forwards multimodal inlineData when image is attached', async () => {
-    let capturedParts: MultimodalPart[] = [];
+  it('skips micro-classifier when frontier_lookahead routingHint is provided', async () => {
+    const calls: GenerateTextArgs[] = [];
     const req = new Request('http://localhost/api/agent-turn', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(makeSampleInput(true)),
+      body: JSON.stringify(
+        makeSampleInput({
+          routingHint: {
+            tier: 'lite',
+            move: 'brag_card',
+            source: 'frontier_lookahead',
+          },
+        }),
+      ),
     });
 
     const res = await handleAgentTurn(req, {
       hasGatewayEnv: () => true,
-      model: 'gemini-3-flash-preview',
-      generateJson: async ({ parts }) => {
-        capturedParts = parts;
+      generateText: async (args) => {
+        calls.push(args);
         return JSON.stringify({
-          move: 'co_plan',
-          replyText: '커피 온도와 혀의 미각 수용체 반응에서 아주 흥미로운 반전이 숨어 있습니다.',
-          blocks: [
-            {
-              type: 'co_plan',
-              question: '어느 각도부터 파볼까요?',
-              options: [
-                { id: 'a1', label: '혀의 온도 감각 원리', hook: '3초 직관 퀴즈로 시작' },
-                { id: 'a2', label: '로스팅별 산미 비교', hook: '약배전 vs 강배전 대조' },
-              ],
-            },
-          ],
+          move: 'brag_card',
+          replyText: '핵심 한 마디입니다.',
+          blocks: [{ type: 'brag', mode: 'flex_line', script: '커피는 식을수록 산미가 선명해져요.' }],
           branchHooks: [
-            { id: 'h1', label: '뜨거울 때와 식었을 때 차이', tease: '원리' },
-            { id: 'h2', label: '카페에서 바로 써먹는 한 마디', tease: '뽐내기' },
+            { id: 'h1', label: '다음 질문 1', tease: '팁', recommendedTier: 'lite' },
+            { id: 'h2', label: '다음 질문 2', tease: '심화', recommendedTier: 'frontier' },
           ],
-          memoryPatch: {
-            addNodes: [{ id: 'n1', label: '온도와 산미 지각', summary: '식을수록 산미가 선명해짐', kind: 'spark' }],
-          },
         });
       },
     });
 
     expect(res.status).toBe(200);
-    expect(capturedParts.some((p) => p.inlineData?.mimeType === 'image/jpeg')).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(calls[0]?.model).toBe(DEFAULT_TIER_MODELS.lite);
 
     const data = (await res.json()) as {
-      move: string;
-      replyText: string;
-      _meta: { model: string };
+      _meta: { model: string; routing: { source: string; tier: string } };
     };
-    expect(data.move).toBe('co_plan');
-    expect(data.replyText).toContain('커피 온도');
-    expect(data._meta.model).toBe('gemini-3-flash-preview');
+    expect(data._meta.routing.source).toBe('frontier_lookahead');
+    expect(data._meta.routing.tier).toBe('lite');
+  });
+
+  it('invokes micro-AI classifier for free text and routes to the chosen tier', async () => {
+    const calls: GenerateTextArgs[] = [];
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(makeSampleInput()),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateText: async (args) => {
+        calls.push(args);
+        if (calls.length === 1) {
+          return JSON.stringify({
+            tier: 'frontier',
+            modality: 'text',
+            needsCascade: false,
+            inferredAudience: 'child',
+            recommendedMove: 'co_plan',
+            reason: '어린이 눈높이 호기심 탐구 시작',
+          });
+        }
+        return JSON.stringify({
+          move: 'co_plan',
+          replyText: '커피 온도와 미각 반응에서 출발해 보시죠.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '원리', tease: '추리' },
+            { id: 'h2', label: '비교', tease: '대조' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls.length).toBe(2);
+    expect(calls[0]?.model).toBe(DEFAULT_TIER_MODELS.lite);
+    expect(calls[1]?.model).toBe(DEFAULT_TIER_MODELS.frontier);
+    const data = (await res.json()) as { _meta: { routing: { inferredAudience: string } } };
+    expect(data._meta.routing.inferredAudience).toBe('child');
+  });
+
+  it('runs 2-stage OCR cascade for image_capture so frontier receives text only', async () => {
+    const calls: GenerateTextArgs[] = [];
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          image: {
+            name: 'label.jpg',
+            mimeType: 'image/jpeg',
+            dataUrl: 'data:image/jpeg;base64,AAAA',
+          },
+        }),
+      ),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateText: async (args) => {
+        calls.push(args);
+        if (calls.length === 1) {
+          return JSON.stringify({
+            tier: 'frontier',
+            modality: 'image_capture',
+            needsCascade: true,
+            recommendedMove: 'co_plan',
+            reason: '텍스트 라벨 OCR 후 심층 코칭',
+          });
+        }
+        if (calls.length === 2) {
+          return '텍스트 추출: Primitivo, 14%, Puglia';
+        }
+        return JSON.stringify({
+          move: 'co_plan',
+          replyText: '추출한 라벨 정보를 바탕으로 탐구 방향을 잡아보시죠.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '공법 비교', tease: '대조' },
+            { id: 'h2', label: '한 마디', tease: '뽐내기' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls.length).toBe(3);
+    expect(calls[0]?.model).toBe(DEFAULT_TIER_MODELS.lite);
+    expect(calls[1]?.model).toBe(DEFAULT_TIER_MODELS.lite);
+    expect(calls[1]?.parts.some((p) => Boolean(p.inlineData))).toBe(true);
+    expect(calls[2]?.model).toBe(DEFAULT_TIER_MODELS.frontier);
+    expect(calls[2]?.parts.some((p) => Boolean(p.inlineData))).toBe(false);
+    expect(calls[2]?.parts[0]?.text).toContain('Primitivo, 14%, Puglia');
+  });
+
+  it('runs 2-stage video keyframe cascade (mid observes frames -> frontier coaches text-only)', async () => {
+    const calls: GenerateTextArgs[] = [];
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          userText: '내 축구 킥 폼 어때?',
+          videoKeyframes: {
+            name: 'kick.mp4',
+            durationSec: 3.5,
+            frames: [
+              { timestampSec: 0.2, mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,AA==' },
+              { timestampSec: 1.5, mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,BB==' },
+            ],
+          },
+        }),
+      ),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateText: async (args) => {
+        calls.push(args);
+        if (calls.length === 1) {
+          return '동작 관찰: 디딤발이 공보다 살짝 뒤에 놓여 상체가 들림';
+        }
+        return JSON.stringify({
+          move: 'contrast_cases',
+          replyText: '디딤발 위치 하나만 바꿔도 임팩트 정확도가 확 달라집니다.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '1분 교정 드릴', tease: '실전' },
+            { id: 'h2', label: '이상적 폼 대조', tease: '비교' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls.length).toBe(2);
+    expect(calls[0]?.model).toBe(DEFAULT_TIER_MODELS.mid);
+    expect(calls[0]?.parts.some((p) => Boolean(p.inlineData))).toBe(true);
+    expect(calls[1]?.model).toBe(DEFAULT_TIER_MODELS.frontier);
+    expect(calls[1]?.parts.some((p) => Boolean(p.inlineData))).toBe(false);
+    expect(calls[1]?.parts[0]?.text).toContain('디딤발');
+
+    const data = (await res.json()) as {
+      _meta: { routing: { source: string; modality: string } };
+    };
+    expect(data._meta.routing.source).toBe('video_cascade');
+    expect(data._meta.routing.modality).toBe('video_keyframes');
+  });
+
+  it('transcribes audioClip via lite model when userText is empty (iOS fallback)', async () => {
+    const calls: GenerateTextArgs[] = [];
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          userText: '',
+          audioClip: {
+            mimeType: 'audio/mp4',
+            dataUrl: 'data:audio/mp4;base64,AAAA',
+            durationSec: 2.3,
+          },
+          voiceMode: true,
+        }),
+      ),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateText: async (args) => {
+        calls.push(args);
+        if (calls.length === 1) {
+          return '와인은 왜 병을 눕혀서 보관해?';
+        }
+        if (calls.length === 2) {
+          return JSON.stringify({
+            tier: 'mid',
+            modality: 'text',
+            needsCascade: false,
+            recommendedMove: 'predict_before_reveal',
+            reason: '간단한 원리 예측 퀴즈 적합',
+          });
+        }
+        return JSON.stringify({
+          move: 'predict_before_reveal',
+          replyText: '코르크가 마르지 않게 하려는 건데요, 혹시 안 마르면 무슨 일이 생길지 맞춰보실래요?',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '코르크가 마르면?', tease: '반전' },
+            { id: 'h2', label: '스크류캡도 눕혀야 해?', tease: '비교' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls[0]?.model).toBe(DEFAULT_TIER_MODELS.lite);
+    expect(calls[0]?.parts.some((p) => p.inlineData?.mimeType === 'audio/mp4')).toBe(true);
+
+    const data = (await res.json()) as { _meta: { transcript?: string } };
+    expect(data._meta.transcript).toBe('와인은 왜 병을 눕혀서 보관해?');
   });
 });

@@ -40,7 +40,20 @@ src/
 
 ---
 
-## 4. Milestones
+## 4. Dynamic Multimodal AI Routing
+규칙 기반 `if/else` 라우팅을 제거하고, **프런티어 선행 설계(Lookahead) + 초경량 AI 동적 판별기 + 2단 비전/영상 캐스케이드** 구조로 크레딧 효율과 안목 품질을 동시에 확보한다.
+
+| 경로 | 조건 | 동작 | 기본 모델 (Netlify AI Gateway) |
+| --- | --- | --- | --- |
+| **Frontier Lookahead** | 프런티어가 제안한 원탭 옵션 클릭 (신규 미디어 없음) | 추가 판별 호출 0회로 미리 지정된 `recommendedTier` 직행 | `lite` / `mid` / `frontier` |
+| **Micro-AI Classifier** | 돌발 자유 질문 또는 사진/캡처 첨부 | 초경량 AI가 `tier`, `modality`, `needsCascade`, `inferredAudience`(눈높이·말투 자동 추론), `recommendedMove` 동적 판별 | `gemini-3.1-flash-lite` |
+| **OCR 2-Stage Cascade** | 라벨·책·캡처(`image_capture` + `needsCascade`) | 1단계 `lite`가 구조화 텍스트 추출 -> 2단계 목표 티어는 텍스트만 수신 | `gemini-3.1-flash-lite` -> 목표 모델 |
+| **Video Keyframe Cascade** | 짧은 운동·취미 영상 첨부(기기 내 6프레임 추출) | 1단계 `mid`가 연속 동작 관찰 -> 2단계 `frontier`가 대조 피드백·1분 교정 드릴 제시 | `gemini-3-flash-preview` -> `gemini-3.1-pro-preview` |
+| **Aesthetic Direct** | 구도·질감·미감 사진(`image_aesthetic`) | 원본 이미지를 프런티어에 직접 전달 | `gemini-3.1-pro-preview` |
+
+---
+
+## 5. Milestones
 - **M1 (Done)**: 범용 `agent-core` 엔진 + 단위 테스트 + 얇은 모바일 POC 쉘
-- **M2 (Done)**: `netlify/functions/agent-turn.mts` + **Netlify AI Gateway**(`@google/genai`, `gemini-3-flash-preview`, 멀티모달 사진·텍스트 + `rateLimit`) + `ResilientAgentProvider` 라이브/폴백 자동 전환
+- **M2 (Done)**: `netlify/functions/agent-turn.mts` + **Netlify AI Gateway** 연결 + 동적 멀티모달 AI 라우팅(Lookahead · Micro-AI · 2단 비전/영상 캐스케이드) + 기기 내 영상 키프레임 추출
 - **M3 (Next)**: 능동 재점화 푸시, 크로스 도메인 연결, Netlify DB/Blobs 가족 동기화, 부모용 주간 호기심 리포트, C2C Blueprint 규격 확정

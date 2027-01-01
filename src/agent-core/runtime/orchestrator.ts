@@ -1,24 +1,61 @@
 import { applyMemoryPatch, createInitialState } from '../memory/reducer.ts';
 import {
   buildAgentSystemPrompt,
+  inferAudienceHeuristic,
   selectNextPedagogicalMove,
 } from '../pedagogy/policy.ts';
 import type {
-  AgePreset,
-  AgentTurnOutput,
+  AgentTurnResponseWithMeta,
   AgentWorkspaceState,
+  AudienceLevel,
+  AudioClipAttachment,
   ChatMessage,
   DeepDiveSession,
   DomainBlueprint,
   ImageAttachment,
   LLMProvider,
   MemoryStore,
+  RoutingHint,
+  VideoKeyframesAttachment,
 } from '../protocol/types.ts';
 
 export interface StartSessionResult {
   state: AgentWorkspaceState;
   session: DeepDiveSession;
-  turnOutput: AgentTurnOutput;
+  turnOutput: AgentTurnResponseWithMeta;
+}
+
+function normalizeLegacyAudience(value: unknown): AudienceLevel {
+  if (value === 'child' || value === 'teen' || value === 'adult') return value;
+  if (value === 'elementary_low' || value === 'elementary_high') return 'child';
+  if (value === 'middle_high') return 'teen';
+  return 'adult';
+}
+
+function migrateWorkspaceState(raw: AgentWorkspaceState | null): AgentWorkspaceState {
+  if (!raw) return createInitialState('adult');
+  const rawProfile = raw.profile as unknown as Record<string, unknown>;
+  const defaultAudience = normalizeLegacyAudience(
+    rawProfile.defaultAudience ?? rawProfile.agePreset,
+  );
+  const sessions = (raw.sessions ?? []).map((s) => {
+    const rs = s as unknown as Record<string, unknown>;
+    return {
+      ...s,
+      inferredAudience: normalizeLegacyAudience(
+        rs.inferredAudience ?? rs.agePresetAtStart ?? defaultAudience,
+      ),
+    };
+  });
+
+  return {
+    ...raw,
+    profile: {
+      ...raw.profile,
+      defaultAudience,
+    },
+    sessions,
+  };
 }
 
 export class DeepDiveAgent {
@@ -29,7 +66,7 @@ export class DeepDiveAgent {
   constructor(provider: LLMProvider, store: MemoryStore) {
     this.provider = provider;
     this.store = store;
-    this.state = store.load() ?? createInitialState('adult');
+    this.state = migrateWorkspaceState(store.load());
   }
 
   getState(): AgentWorkspaceState {
@@ -38,18 +75,6 @@ export class DeepDiveAgent {
 
   getProviderId(): string {
     return this.provider.id;
-  }
-
-  setAgePreset(agePreset: AgePreset): AgentWorkspaceState {
-    this.state = {
-      ...this.state,
-      profile: {
-        ...this.state.profile,
-        agePreset,
-      },
-    };
-    this.store.save(this.state);
-    return this.state;
   }
 
   setActiveSession(sessionId: string | null): AgentWorkspaceState {
@@ -63,18 +88,33 @@ export class DeepDiveAgent {
 
   async startSession(
     sparkText: string,
-    image?: ImageAttachment,
-    blueprint?: DomainBlueprint,
-    nowIso = new Date().toISOString(),
+    options?: {
+      image?: ImageAttachment;
+      videoKeyframes?: VideoKeyframesAttachment;
+      audioClip?: AudioClipAttachment;
+      voiceMode?: boolean;
+      blueprint?: DomainBlueprint;
+      nowIso?: string;
+    },
   ): Promise<StartSessionResult> {
-    const trimmed = sparkText.trim() || (image ? `${image.name} 호기심 탐구` : '새 호기심 탐구');
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    const trimmed =
+      sparkText.trim() ||
+      (options?.audioClip
+        ? '음성 질문'
+        : options?.videoKeyframes
+          ? `${options.videoKeyframes.name} 동작 탐구`
+          : options?.image
+            ? `${options.image.name} 호기심 탐구`
+            : '새 호기심 탐구');
+
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const session: DeepDiveSession = {
       id: sessionId,
       title: trimmed.length > 36 ? `${trimmed.slice(0, 36)}...` : trimmed,
       createdAtIso: nowIso,
       updatedAtIso: nowIso,
-      agePresetAtStart: this.state.profile.agePreset,
+      inferredAudience: inferAudienceHeuristic(trimmed),
       plan: null,
       messages: [],
     };
@@ -87,8 +127,11 @@ export class DeepDiveAgent {
     this.store.save(this.state);
 
     const turnOutput = await this.sendTurn(sessionId, trimmed, {
-      image,
-      blueprint,
+      image: options?.image,
+      videoKeyframes: options?.videoKeyframes,
+      audioClip: options?.audioClip,
+      voiceMode: options?.voiceMode,
+      blueprint: options?.blueprint,
       nowIso,
     });
 
@@ -105,11 +148,15 @@ export class DeepDiveAgent {
     userText: string,
     options?: {
       image?: ImageAttachment;
+      videoKeyframes?: VideoKeyframesAttachment;
+      audioClip?: AudioClipAttachment;
+      voiceMode?: boolean;
       selectedOptionId?: string;
+      routingHint?: RoutingHint;
       blueprint?: DomainBlueprint;
       nowIso?: string;
     },
-  ): Promise<AgentTurnOutput> {
+  ): Promise<AgentTurnResponseWithMeta> {
     const nowIso = options?.nowIso ?? new Date().toISOString();
     const session = this.state.sessions.find((s) => s.id === sessionId);
     if (!session) {
@@ -119,8 +166,9 @@ export class DeepDiveAgent {
     const userMsg: ChatMessage = {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       role: 'user',
-      text: userText,
+      text: userText || (options?.audioClip ? '음성 메시지' : ''),
       image: options?.image,
+      videoKeyframes: options?.videoKeyframes,
       createdAtIso: nowIso,
     };
 
@@ -130,19 +178,26 @@ export class DeepDiveAgent {
       messages: [...session.messages, userMsg],
     };
 
-    const targetMove = selectNextPedagogicalMove(sessionWithUser, this.state.profile);
+    const targetMove =
+      options?.routingHint?.move ??
+      selectNextPedagogicalMove(sessionWithUser, this.state.profile);
     const systemPrompt = buildAgentSystemPrompt(
       this.state.profile,
       sessionWithUser,
       targetMove,
       options?.blueprint,
+      { voiceMode: options?.voiceMode },
     );
 
     const turnOutput = await this.provider.generateTurn({
       sessionId,
-      userText,
+      userText: userMsg.text,
       image: options?.image,
+      videoKeyframes: options?.videoKeyframes,
+      audioClip: options?.audioClip,
+      voiceMode: options?.voiceMode,
       selectedOptionId: options?.selectedOptionId,
+      routingHint: options?.routingHint,
       targetMove,
       profile: this.state.profile,
       session: sessionWithUser,
@@ -150,11 +205,29 @@ export class DeepDiveAgent {
       blueprint: options?.blueprint,
     });
 
+    const transcript = turnOutput._meta?.transcript?.trim();
+    const resolvedUserMessages = transcript
+      ? sessionWithUser.messages.map((m) =>
+          m.id === userMsg.id ? { ...m, text: transcript } : m,
+        )
+      : sessionWithUser.messages;
+
+    const resolvedTitle =
+      transcript && session.title === '음성 질문'
+        ? transcript.length > 36
+          ? `${transcript.slice(0, 36)}...`
+          : transcript
+        : session.title;
+
+    const nextAudience =
+      turnOutput._meta?.routing?.inferredAudience ?? session.inferredAudience;
+
     const agentMsg: ChatMessage = {
       id: `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       role: 'agent',
       text: turnOutput.replyText,
       move: turnOutput.move,
+      routing: turnOutput._meta?.routing,
       blocks: turnOutput.blocks,
       branchHooks: turnOutput.branchHooks,
       createdAtIso: nowIso,
@@ -164,13 +237,19 @@ export class DeepDiveAgent {
       s.id === sessionId
         ? {
             ...sessionWithUser,
-            messages: [...sessionWithUser.messages, agentMsg],
+            title: resolvedTitle,
+            inferredAudience: nextAudience,
+            messages: [...resolvedUserMessages, agentMsg],
           }
         : s,
     );
 
     const baseState: AgentWorkspaceState = {
       ...this.state,
+      profile: {
+        ...this.state.profile,
+        defaultAudience: nextAudience,
+      },
       sessions: nextSessions,
     };
 

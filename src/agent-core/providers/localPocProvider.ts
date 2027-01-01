@@ -1,7 +1,7 @@
-import { AGE_PRESET_CONFIG } from '../pedagogy/policy.ts';
+import { AUDIENCE_CONFIG, inferAudienceHeuristic } from '../pedagogy/policy.ts';
 import type {
   AgentTurnInput,
-  AgentTurnOutput,
+  AgentTurnResponseWithMeta,
   LLMProvider,
 } from '../protocol/types.ts';
 
@@ -11,7 +11,18 @@ function extractTopicKeyword(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return '오늘의 호기심';
-  return cleaned.length > 26 ? `${cleaned.slice(0, 26)}...` : cleaned;
+  if (cleaned.length <= 22) return cleaned;
+  const sliced = cleaned.slice(0, 22);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return lastSpace > 8 ? sliced.slice(0, lastSpace) : sliced;
+}
+
+function shortPhrase(raw: string, maxLen = 12): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return lastSpace > 3 ? sliced.slice(0, lastSpace).trim() : sliced.trim();
 }
 
 /**
@@ -22,24 +33,48 @@ function extractTopicKeyword(raw: string): string {
 export class LocalPocProvider implements LLMProvider {
   readonly id = 'local-poc-simulator';
 
-  async generateTurn(input: AgentTurnInput): Promise<AgentTurnOutput> {
+  async generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta> {
     const topic = extractTopicKeyword(input.session.title || input.userText);
-    const preset = AGE_PRESET_CONFIG[input.profile.agePreset];
-    const isKid =
-      input.profile.agePreset === 'elementary_low' ||
-      input.profile.agePreset === 'elementary_high';
+    const inferredAudience =
+      input.session.messages.length <= 1
+        ? inferAudienceHeuristic(input.userText)
+        : input.session.inferredAudience;
+    const audienceMeta = AUDIENCE_CONFIG[inferredAudience];
+    const isKid = inferredAudience === 'child';
+    const hasVideo = Boolean(input.videoKeyframes?.frames?.length);
+    const frameCount = input.videoKeyframes?.frames?.length ?? 0;
 
     const sid = input.sessionId;
     const sparkNodeId = `node-${sid}-spark`;
     const turnCount = input.session.messages.filter((m) => m.role === 'agent').length + 1;
+    const localRouting = {
+      tier: input.routingHint?.tier ?? (hasVideo ? 'frontier' : 'lite'),
+      model: 'local-poc-simulator',
+      source: hasVideo ? ('video_cascade' as const) : ('local_poc' as const),
+      modality: hasVideo
+        ? ('video_keyframes' as const)
+        : input.image
+          ? ('image_capture' as const)
+          : ('text' as const),
+      needsCascade: hasVideo || Boolean(input.image),
+      inferredAudience,
+      reason: hasVideo
+        ? `영상 ${frameCount}컷 로컬 모션 시뮬레이션`
+        : '질문 눈높이 자동 판별 (로컬 POC)',
+      recommendedMove: input.targetMove,
+    };
 
     switch (input.targetMove) {
       case 'co_plan': {
         return {
           move: 'co_plan',
-          replyText: isKid
-            ? `오, "${topic}" 정말 재밌는 호기심이야! 길게 외우지 말고 1분만 같이 탐험해 볼까? 어느 쪽부터 파고들고 싶어?`
-            : `"${topic}" 아주 좋은 출발점입니다. 백과사전처럼 늘어놓기보다, 딱 하나만 눌러서 지금 가장 당기는 각도로 1분 탐구를 시작해 보시죠.`,
+          replyText: hasVideo
+            ? isKid
+              ? `영상에서 핵심 동작 ${frameCount}컷을 뽑아봤어! 어느 부분부터 같이 살펴볼까?`
+              : `영상에서 추출한 핵심 동작 ${frameCount}컷을 확인했습니다. 어느 관점부터 코칭을 시작할까요?`
+            : isKid
+              ? `오, "${topic}" 정말 재밌는 호기심이야! 길게 외우지 말고 1분만 같이 탐험해 볼까? 어느 쪽부터 파고들고 싶어?`
+              : `"${topic}" 아주 좋은 출발점입니다. 백과사전처럼 늘어놓기보다, 딱 하나만 눌러서 지금 가장 당기는 각도로 1분 탐구를 시작해 보시죠.`,
           blocks: [
             {
               type: 'co_plan',
@@ -51,6 +86,8 @@ export class LocalPocProvider implements LLMProvider {
                   hook: isKid
                     ? '3초 직관 퀴즈로 반전 비밀 찾기'
                     : '직관과 다른 반전 포인트부터 짚기',
+                  recommendedTier: 'mid',
+                  recommendedMove: 'predict_before_reveal',
                 },
                 {
                   id: 'angle-contrast',
@@ -58,6 +95,8 @@ export class LocalPocProvider implements LLMProvider {
                   hook: isKid
                     ? '헷갈리는 짝꿍을 나란히 놓고 구분하기'
                     : '고수만 보는 1가지 구분 기준 익히기',
+                  recommendedTier: 'frontier',
+                  recommendedMove: 'contrast_cases',
                 },
                 {
                   id: 'angle-flex',
@@ -65,6 +104,8 @@ export class LocalPocProvider implements LLMProvider {
                   hook: isKid
                     ? '오늘 저녁에 바로 낼 반전 문제 얻기'
                     : '대화에서 자연스럽게 꺼낼 핵심 어휘 챙기기',
+                  recommendedTier: 'lite',
+                  recommendedMove: 'brag_card',
                 },
               ],
             },
@@ -74,11 +115,15 @@ export class LocalPocProvider implements LLMProvider {
               id: 'hook-surprise',
               label: isKid ? '가장 신기한 반전부터 알려줘' : '사람들이 가장 많이 오해하는 포인트는?',
               tease: '직관 깨기',
+              recommendedTier: 'mid',
+              recommendedMove: 'predict_before_reveal',
             },
             {
               id: 'hook-compare',
               label: isKid ? '비슷한 다른 거랑 비교해 줘' : '비슷한 개념과 딱 한 줄로 구분하면?',
               tease: '대조 안목',
+              recommendedTier: 'frontier',
+              recommendedMove: 'contrast_cases',
             },
           ],
           memoryPatch: {
@@ -95,13 +140,16 @@ export class LocalPocProvider implements LLMProvider {
               {
                 id: sparkNodeId,
                 label: topic,
-                summary: input.image
-                  ? `사진 트리거(${input.image.name})로 시작한 호기심`
-                  : '생활 속 호기심에서 출발한 첫 질문',
+                summary: hasVideo
+                  ? `영상 키프레임(${frameCount}컷) 트리거로 시작한 호기심`
+                  : input.image
+                    ? `사진 트리거(${input.image.name})로 시작한 호기심`
+                    : '생활 속 호기심에서 출발한 첫 질문',
                 kind: 'spark',
               },
             ],
           },
+          _meta: { provider: this.id, model: 'local-poc-simulator', routing: localRouting },
         };
       }
 
@@ -177,6 +225,7 @@ export class LocalPocProvider implements LLMProvider {
               },
             ],
           },
+          _meta: { provider: this.id, model: 'local-poc-simulator', routing: localRouting },
         };
       }
 
@@ -250,17 +299,18 @@ export class LocalPocProvider implements LLMProvider {
               },
             ],
           },
+          _meta: { provider: this.id, model: 'local-poc-simulator', routing: localRouting },
         };
       }
 
       case 'brag_card': {
         const insightNodeId = `node-${sid}-insight-${turnCount}`;
-        const bragMode = preset.bragMode;
+        const bragMode = audienceMeta.bragMode;
         const lexiconEntry = {
           broadCategory: '관찰·안목',
           axis: '구조적 분화',
-          term: `${topic.slice(0, 10).trim()} 기준축`,
-          meaning: `"${topic}"을(를) 막연한 느낌이 아니라 조건과 원리의 차이로 구분하는 나만의 기준`,
+          term: `${shortPhrase(topic, 12)} 기준축`,
+          meaning: `"${topic}"의 핵심을 막연한 느낌이 아니라 조건과 원리의 차이로 구분하는 나만의 기준`,
         };
 
         const bragBlock =
@@ -269,14 +319,14 @@ export class LocalPocProvider implements LLMProvider {
                 type: 'brag' as const,
                 mode: 'reverse_quiz' as const,
                 headline: '오늘 가족·친구한테 바로 내볼 반전 퀴즈',
-                script: `"${topic}" 있잖아, 겉모습 말고 진짜 비밀이 뭔지 맞춰볼래?`,
+                script: `"${topic}"에서 겉모습 말고 진짜 비밀이 뭔지 맞춰볼래?`,
                 answerReveal: '정답은 겉모습이 아니라 안에서 일어나는 과정과 조건의 차이야!',
               }
             : {
                 type: 'brag' as const,
                 mode: 'flex_line' as const,
                 headline: '대화에서 자연스럽게 꺼내는 한 마디',
-                script: `"${topic}"은 겉의 이름보다 과정과 조건의 차이를 보면 완전히 다르게 보이더라고요.`,
+                script: `"${topic}" 이야기는 겉의 이름보다 과정과 조건의 차이를 볼 때 훨씬 재밌어지더라고요.`,
               };
 
         return {
@@ -343,6 +393,7 @@ export class LocalPocProvider implements LLMProvider {
               daysFromNow: 3,
             },
           },
+          _meta: { provider: this.id, model: 'local-poc-simulator', routing: localRouting },
         };
       }
 
@@ -381,6 +432,7 @@ export class LocalPocProvider implements LLMProvider {
           memoryPatch: {
             preferredDeliverySignal: 'action',
           },
+          _meta: { provider: this.id, model: 'local-poc-simulator', routing: localRouting },
         };
       }
     }

@@ -1,6 +1,6 @@
 import type {
   AgentTurnInput,
-  AgentTurnOutput,
+  AgentTurnResponseWithMeta,
   LLMProvider,
 } from '../protocol/types.ts';
 
@@ -14,13 +14,6 @@ export class AgentHttpError extends Error {
     this.status = status;
     this.code = code;
   }
-}
-
-export interface AgentTurnResponseWithMeta extends AgentTurnOutput {
-  _meta?: {
-    provider?: string;
-    model?: string;
-  };
 }
 
 /**
@@ -43,7 +36,11 @@ export class HttpAgentProvider implements LLMProvider {
         sessionId: input.sessionId,
         userText: input.userText,
         image: input.image,
+        videoKeyframes: input.videoKeyframes,
+        audioClip: input.audioClip,
+        voiceMode: input.voiceMode,
         selectedOptionId: input.selectedOptionId,
+        routingHint: input.routingHint,
         targetMove: input.targetMove,
         profile: input.profile,
         session: input.session,
