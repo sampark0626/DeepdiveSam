@@ -29,17 +29,86 @@ export function stripJsonFences(raw: string): string {
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
-export function splitStreamPayload(raw: string): { replyText: string; jsonPart: string } {
-  const idx = raw.indexOf(STREAM_JSON_DELIMITER);
-  if (idx !== -1) {
+export function findStreamJsonBoundary(
+  raw: string,
+): { replyEnd: number; jsonStart: number } | null {
+  const delimMatch = raw.match(/<{2,3}\s*json\s*>{0,3}/i);
+  if (delimMatch && typeof delimMatch.index === 'number') {
     return {
-      replyText: raw.slice(0, idx).trim(),
-      jsonPart: stripJsonFences(raw.slice(idx + STREAM_JSON_DELIMITER.length)),
+      replyEnd: delimMatch.index,
+      jsonStart: delimMatch.index + delimMatch[0].length,
+    };
+  }
+
+  const fenceMatch = raw.match(/```json\s*(?=\{)/i);
+  if (fenceMatch && typeof fenceMatch.index === 'number') {
+    return {
+      replyEnd: fenceMatch.index,
+      jsonStart: fenceMatch.index,
+    };
+  }
+
+  const bareJsonMatch = raw.match(
+    /(?:^|\n)\s*(?=\{\s*"(?:move|inferredAudience|blocks|branchHooks|replyText)"\s*:)/,
+  );
+  if (bareJsonMatch && typeof bareJsonMatch.index === 'number') {
+    return {
+      replyEnd: bareJsonMatch.index,
+      jsonStart: bareJsonMatch.index,
+    };
+  }
+
+  return null;
+}
+
+export function extractFirstJsonObject(raw: string): string {
+  const stripped = stripJsonFences(raw);
+  const start = stripped.indexOf('{');
+  if (start === -1) return stripped.trim();
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return stripped.slice(start, i + 1);
+      }
+    }
+  }
+
+  return stripped.trim();
+}
+
+export function splitStreamPayload(raw: string): { replyText: string; jsonPart: string } {
+  const boundary = findStreamJsonBoundary(raw);
+  if (boundary) {
+    return {
+      replyText: raw.slice(0, boundary.replyEnd).trim(),
+      jsonPart: extractFirstJsonObject(raw.slice(boundary.jsonStart)),
     };
   }
   const stripped = stripJsonFences(raw);
-  if (stripped.startsWith('{') && stripped.endsWith('}')) {
-    return { replyText: '', jsonPart: stripped };
+  if (stripped.startsWith('{')) {
+    return { replyText: '', jsonPart: extractFirstJsonObject(stripped) };
   }
   return { replyText: raw.trim(), jsonPart: '{}' };
 }

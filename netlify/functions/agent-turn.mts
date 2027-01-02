@@ -14,9 +14,9 @@ import type {
 import {
   extractMediaQueries,
   extractReferencedMedia,
+  findStreamJsonBoundary,
   normalizeAgentTurnOutput,
   splitStreamPayload,
-  STREAM_JSON_DELIMITER,
   stripJsonFences,
 } from '../../src/agent-core/protocol/validate.ts';
 import {
@@ -556,7 +556,7 @@ export async function handleAgentTurn(
           let fullRaw = '';
           let flushedLength = 0;
           let delimiterFound = false;
-          const holdback = STREAM_JSON_DELIMITER.length;
+          const holdback = 24;
 
           const runStream = async (model: string, tier: ModelTier) => {
             for await (const chunk of generateStream({
@@ -569,13 +569,13 @@ export async function handleAgentTurn(
               fullRaw += chunk;
               if (delimiterFound) continue;
 
-              const delimIdx = fullRaw.indexOf(STREAM_JSON_DELIMITER);
-              if (delimIdx !== -1) {
+              const boundary = findStreamJsonBoundary(fullRaw);
+              if (boundary) {
                 delimiterFound = true;
-                const remainingText = fullRaw.slice(flushedLength, delimIdx);
+                const remainingText = fullRaw.slice(flushedLength, boundary.replyEnd);
                 if (remainingText) {
                   send('text', { delta: remainingText });
-                  flushedLength = delimIdx;
+                  flushedLength = boundary.replyEnd;
                 }
               } else {
                 const safeEnd = Math.max(flushedLength, fullRaw.length - holdback);

@@ -5,6 +5,7 @@ import {
   buildAgentSystemPrompt,
   createInitialState,
   DeepDiveAgent,
+  extractFirstJsonObject,
   extractMediaQueries,
   extractPastInterests,
   extractReferencedMedia,
@@ -507,5 +508,30 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     );
     expect(prompt).toContain('STRICT NO-FORCING RULE');
     expect(prompt).toContain('NEVER force a past topic into a simile or metaphor');
+  });
+
+  it('parses malformed stream delimiters and trailing JSON noise without leaking raw JSON', () => {
+    // Live iPhone bug: missing closing ">>>"
+    const missingClose = splitStreamPayload(
+      '들라크루아의 겨울은 기억의 온도를 높이는 장치예요.\n<<<JSON { "move": "contrast_cases", "blocks": [] }',
+    );
+    expect(missingClose.replyText).toBe('들라크루아의 겨울은 기억의 온도를 높이는 장치예요.');
+    expect((JSON.parse(missingClose.jsonPart) as { move: string }).move).toBe('contrast_cases');
+
+    // Variant <<json>>
+    const twoBrackets = splitStreamPayload('짧은 응답입니다.\n<<json>>{"move":"brag_card","blocks":[]}');
+    expect(twoBrackets.replyText).toBe('짧은 응답입니다.');
+    expect((JSON.parse(twoBrackets.jsonPart) as { move: string }).move).toBe('brag_card');
+
+    // Fenced JSON without delimiter
+    const fencedOnly = splitStreamPayload('본문 설명입니다.\n```json\n{"move":"predict_before_reveal","blocks":[]}\n```');
+    expect(fencedOnly.replyText).toBe('본문 설명입니다.');
+    expect((JSON.parse(fencedOnly.jsonPart) as { move: string }).move).toBe('predict_before_reveal');
+
+    // Bare JSON with stray trailing text after closing brace
+    const bareWithTail = splitStreamPayload('본문입니다.\n{"move":"co_plan","blocks":[]} trailing text');
+    expect(bareWithTail.replyText).toBe('본문입니다.');
+    expect(extractFirstJsonObject('prefix {"a":{"b":1}} suffix')).toBe('{"a":{"b":1}}');
+    expect((JSON.parse(bareWithTail.jsonPart) as { move: string }).move).toBe('co_plan');
   });
 });

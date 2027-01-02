@@ -658,4 +658,53 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     expect(detailData.session.turns.length).toBe(1);
     expect(detailData.pastInterests.some((p) => p.keyTerms.includes('아파시멘토'))).toBe(true);
   });
+
+  it('prevents raw JSON leak in SSE stream when model omits closing >>> from <<<JSON>>>', async () => {
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(makeSampleInput()),
+    });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      generateStream: async function* () {
+        yield '들라크루아의 겨울은 기억의 온도를 ';
+        yield '높이는 장치입니다.\n<<<JS';
+        yield 'ON { "move": "contrast_cases", "inferredAudience": "adult", ';
+        yield '"blocks": [{"type":"contrast","title":"화풍 비교","items":["들라크루아","인상파"],"rows":[{"dimension":"주제","values":["기억","현상"]}],"keyTakeaway":"노스탤지어의 힘"}], ';
+        yield '"branchHooks": [{"id":"h1","label":"나이브 아트 거장들","tease":"비교"},{"id":"h2","label":"한 마디 뽐내기","tease":"정리"}] }';
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    type DonePayload = { replyText: string; blocks: { type: string }[]; branchHooks: { label: string }[] };
+    const textDeltas: string[] = [];
+    let donePayload: DonePayload | undefined;
+
+    for (const chunk of body.split('\n\n')) {
+      const lines = chunk.split('\n');
+      let event = '';
+      let data = '';
+      for (const line of lines) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      if (event === 'text') textDeltas.push((JSON.parse(data) as { delta: string }).delta);
+      if (event === 'done') donePayload = JSON.parse(data) as DonePayload;
+    }
+
+    const streamedText = textDeltas.join('');
+    expect(streamedText).not.toContain('<<<JSON');
+    expect(streamedText).not.toContain('{');
+    const resolvedDone = donePayload as DonePayload;
+    expect(resolvedDone.replyText).toBe('들라크루아의 겨울은 기억의 온도를 높이는 장치입니다.');
+    expect(resolvedDone.blocks.some((b) => b.type === 'contrast')).toBe(true);
+    expect(resolvedDone.branchHooks[0]?.label).toBe('나이브 아트 거장들');
+  });
 });
