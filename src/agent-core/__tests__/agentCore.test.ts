@@ -13,6 +13,7 @@ import {
   normalizeAgentTurnOutput,
   parseMicroRouterDecision,
   ResilientAgentProvider,
+  selectEligiblePastInterests,
   splitStreamPayload,
   STREAM_JSON_DELIMITER,
   stripJsonFences,
@@ -444,5 +445,67 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     );
     expect(filtered.length).toBe(1);
     expect(filtered[0]?.url).toBe('https://en.wikipedia.org/wiki/Amarone');
+  });
+
+  it('gates past interests on Turn 2+ and enforces strict no-forcing prompt policy', () => {
+    const past = [
+      {
+        sessionId: 'old-wine',
+        title: '아마로네와 아파시멘토의 상관관계',
+        updatedAtIso: '2027-01-02T08:00:00.000Z',
+        audience: 'adult' as const,
+        keyTerms: ['아파시멘토'],
+        concepts: ['아마로네'],
+      },
+    ];
+    const baseSession = {
+      id: 's-art',
+      title: '미셸 들라크루아',
+      createdAtIso: '2027-01-02T09:00:00.000Z',
+      updatedAtIso: '2027-01-02T09:00:00.000Z',
+      inferredAudience: 'adult' as const,
+      plan: null,
+      messages: [],
+    };
+
+    // Turn 1 passes silent background (max 3)
+    const turn1 = selectEligiblePastInterests(baseSession, '미셸 들라크루아 전시 궁금해', past);
+    expect(turn1.length).toBe(1);
+
+    // Turn 2 without recall cue drops unrelated past interests
+    const turn2Session = {
+      ...baseSession,
+      messages: [
+        { id: 'u1', role: 'user' as const, text: '전시 볼까 해요', createdAtIso: '2027-01-02T09:00:00.000Z' },
+        { id: 'a1', role: 'agent' as const, text: '파리의 따뜻한 기억을 그리는 화가예요.', createdAtIso: '2027-01-02T09:00:01.000Z' },
+      ],
+    };
+    expect(selectEligiblePastInterests(turn2Session, '오늘 전시 다녀왔는데 재미있네요', past)).toEqual([]);
+
+    // Explicit recall cue allows it
+    expect(
+      selectEligiblePastInterests(turn2Session, '지난번에 얘기한 아마로네랑 비교하면 어때?', past).length,
+    ).toBe(1);
+
+    // Already mentioned by agent excludes it unless user mentions it
+    const repeatedSession = {
+      ...baseSession,
+      messages: [
+        { id: 'u1', role: 'user' as const, text: '전시 볼까 해요', createdAtIso: '2027-01-02T09:00:00.000Z' },
+        { id: 'a1', role: 'agent' as const, text: '아마로네처럼 숙성된 감성이에요.', createdAtIso: '2027-01-02T09:00:01.000Z' },
+      ],
+    };
+    expect(selectEligiblePastInterests(repeatedSession, '지난번 관심사랑 연결해 줘', past)).toEqual([]);
+    expect(selectEligiblePastInterests(repeatedSession, '아마로네 얘기는 왜 했어?', past).length).toBe(1);
+
+    const prompt = buildAgentSystemPrompt(
+      createInitialState('adult').profile,
+      baseSession,
+      'co_plan',
+      undefined,
+      { pastInterests: turn1 },
+    );
+    expect(prompt).toContain('STRICT NO-FORCING RULE');
+    expect(prompt).toContain('NEVER force a past topic into a simile or metaphor');
   });
 });

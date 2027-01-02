@@ -115,12 +115,15 @@ export function buildAgentSystemPrompt(
   const pastInterestsSection =
     options?.pastInterests && options.pastInterests.length > 0
       ? [
-          '[Past User Interests — Cross-Session Memory]',
-          ...options.pastInterests.slice(0, 6).map((item) => {
+          '[Silent User Background — STRICT NO-FORCING RULE]',
+          ...options.pastInterests.slice(0, 3).map((item) => {
             const tags = [...item.keyTerms, ...item.concepts].filter(Boolean).slice(0, 4);
             return `- ${item.title}${tags.length > 0 ? ` (${tags.join(', ')})` : ''}`;
           }),
-          'Remember these prior curiosity threads. Naturally connect the current topic to a past interest ONLY when genuinely illuminating (never force an unrelated bridge).',
+          'DEFAULT BEHAVIOR: Ignore this background list and stay 100% focused on the current topic.',
+          'NEVER force a past topic into a simile or metaphor (e.g., NEVER say "마치 [과거 주제]처럼...").',
+          'Mention a past topic ONLY if (a) the user explicitly brings it up, OR (b) both topics share a real, direct domain/scientific mechanism (e.g., wine fermentation <-> coffee fermentation).',
+          'If the current topic is an unrelated domain (e.g., painting exhibition vs wine), DO NOT mention the past topic at all.',
         ].join('\n')
       : '';
 

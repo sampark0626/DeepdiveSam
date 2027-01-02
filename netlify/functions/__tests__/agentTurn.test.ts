@@ -571,6 +571,52 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     });
     expect(res2.status).toBe(200);
     expect(seenPrompts[1]).toContain('아파시멘토');
+    expect(seenPrompts[1]).toContain('Silent User Background');
+
+    // Turn 2 of an ongoing unrelated session must NOT inject past background
+    const req3 = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          profile: sharedProfile,
+          sessionId: 'sess-art-ongoing',
+          userText: '오늘 전시 다녀왔는데 색감이 따뜻했어요',
+          session: {
+            id: 'sess-art-ongoing',
+            title: '미셸 들라크루아',
+            createdAtIso: '2027-01-02T01:00:00.000Z',
+            updatedAtIso: '2027-01-02T01:00:00.000Z',
+            inferredAudience: 'adult',
+            plan: null,
+            messages: [
+              { id: 'u1', role: 'user', text: '미셸 들라크루아 전시 궁금해', createdAtIso: '2027-01-02T01:00:00.000Z' },
+              { id: 'a1', role: 'agent', text: '파리의 기억을 그리는 화가예요.', createdAtIso: '2027-01-02T01:00:01.000Z' },
+            ],
+          },
+          routingHint: { tier: 'mid', move: 'contrast_cases', source: 'frontier_lookahead' },
+        }),
+      ),
+    });
+    const res3 = await handleAgentTurn(req3, {
+      hasGatewayEnv: () => true,
+      memoryStore,
+      generateText: async (args) => {
+        seenPrompts.push(args.systemInstruction ?? '');
+        return JSON.stringify({
+          move: 'contrast_cases',
+          replyText: '노란 가스등 색감이 온기를 더해줘요.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '빛 표현 비교', tease: '대조' },
+            { id: 'h2', label: '한 마디 정리', tease: '뽐내기' },
+          ],
+        });
+      },
+    });
+    expect(res3.status).toBe(200);
+    expect(seenPrompts[2]).not.toContain('Silent User Background');
+    expect(seenPrompts[2]).not.toContain('아파시멘토');
 
     // Monitor fail-closed checks
     const unconfigured = await handleMonitorRequest(new Request('http://localhost/api/monitor'), {
@@ -595,7 +641,7 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     );
     expect(listRes.status).toBe(200);
     const listData = (await listRes.json()) as { total: number; sessions: { key: string; title: string }[] };
-    expect(listData.total).toBe(2);
+    expect(listData.total).toBe(3);
 
     const targetKey = listData.sessions[0]!.key;
     const detailRes = await handleMonitorRequest(

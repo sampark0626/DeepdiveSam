@@ -131,6 +131,25 @@ function extractMediaFromBlocks(blocks: InteractiveBlock[] | undefined): Monitor
   return items;
 }
 
+function dedupeTerms(list: string[], max = 4): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const norm = trimmed
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 export function mergePastInterests(
   clientInterests: PastInterestSummary[] | undefined,
   serverInterests: PastInterestSummary[] | undefined,
@@ -145,16 +164,12 @@ export function mergePastInterests(
       if (!existing) {
         bySession.set(entry.sessionId, {
           ...entry,
-          keyTerms: [...(entry.keyTerms ?? [])].slice(0, 4),
-          concepts: [...(entry.concepts ?? [])].slice(0, 4),
+          keyTerms: dedupeTerms(entry.keyTerms ?? [], 4),
+          concepts: dedupeTerms(entry.concepts ?? [], 4),
         });
       } else {
-        const mergedTerms = Array.from(
-          new Set([...existing.keyTerms, ...(entry.keyTerms ?? [])]),
-        ).slice(0, 4);
-        const mergedConcepts = Array.from(
-          new Set([...existing.concepts, ...(entry.concepts ?? [])]),
-        ).slice(0, 4);
+        const mergedTerms = dedupeTerms([...existing.keyTerms, ...(entry.keyTerms ?? [])], 4);
+        const mergedConcepts = dedupeTerms([...existing.concepts, ...(entry.concepts ?? [])], 4);
         const newer = entry.updatedAtIso >= existing.updatedAtIso ? entry : existing;
         bySession.set(entry.sessionId, {
           ...newer,
@@ -290,8 +305,8 @@ export async function persistTurnMemory(
       title: record.title,
       updatedAtIso: nowIso,
       audience: args.audience,
-      keyTerms: Array.from(new Set(args.keyTermsAdded ?? [])).slice(0, 4),
-      concepts: Array.from(new Set(args.conceptsAdded ?? [])).slice(0, 4),
+      keyTerms: dedupeTerms(args.keyTermsAdded ?? [], 4),
+      concepts: dedupeTerms(args.conceptsAdded ?? [], 4),
     };
     const mergedInterests = mergePastInterests([currentEntry], existingInterests, undefined, 20);
     await activeStore.setJSON(interestsKey, mergedInterests);

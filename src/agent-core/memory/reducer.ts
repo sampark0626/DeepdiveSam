@@ -1,6 +1,7 @@
 import type {
   AgentWorkspaceState,
   AudienceLevel,
+  DeepDiveSession,
   MemoryPatch,
   PastInterestSummary,
 } from '../protocol/types.ts';
@@ -57,6 +58,79 @@ export function extractPastInterests(
         concepts,
       };
     });
+}
+
+const GENERIC_TOPIC_WORDS = new Set([
+  '상관관계',
+  '이야기',
+  '이유',
+  '차이',
+  '관계',
+  '탐구',
+  '기억',
+  '가장',
+  '어떻게',
+  '무엇',
+  '원리',
+  '비교',
+  '정리',
+  '개념',
+]);
+
+function normalizeToken(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function extractInterestKeywords(item: PastInterestSummary): string[] {
+  const sources = [item.title, ...(item.keyTerms ?? []), ...(item.concepts ?? [])];
+  const tokens = new Set<string>();
+  for (const src of sources) {
+    for (const raw of src.split(/[\s,.:;!?()'"/]+/)) {
+      const cleaned = normalizeToken(raw);
+      if (cleaned.length < 2) continue;
+      if (GENERIC_TOPIC_WORDS.has(cleaned)) continue;
+      tokens.add(cleaned);
+    }
+  }
+  return Array.from(tokens);
+}
+
+/**
+ * Deterministic harness gate preventing Sam from repeating or forcing unrelated
+ * past conversation topics into every turn of a new thread.
+ */
+export function selectEligiblePastInterests(
+  session: DeepDiveSession,
+  userText: string,
+  pastInterests: PastInterestSummary[],
+): PastInterestSummary[] {
+  if (pastInterests.length === 0) return [];
+
+  const normUser = normalizeToken(userText);
+  const explicitRecallCue =
+    /(지난번|예전에|전에\s|내\s*관심사|다른\s*분야|연결해|비교해|연관)/.test(userText);
+  const agentMessages = session.messages.filter((m) => m.role === 'agent');
+  const agentTextCombined = normalizeToken(agentMessages.map((m) => m.text).join(' '));
+
+  const eligible: PastInterestSummary[] = [];
+  for (const item of pastInterests) {
+    const keywords = extractInterestKeywords(item);
+    const userMentionedItem = keywords.some((kw) => normUser.includes(kw));
+    const alreadyMentionedByAgent =
+      agentTextCombined.length > 0 && keywords.some((kw) => agentTextCombined.includes(kw));
+
+    if (alreadyMentionedByAgent && !userMentionedItem) continue;
+    if (agentMessages.length > 0 && !explicitRecallCue && !userMentionedItem) continue;
+
+    eligible.push(item);
+    if (eligible.length >= 3) break;
+  }
+
+  return eligible;
 }
 
 function toDateKey(iso: string): string {

@@ -3,6 +3,7 @@ import {
   createInitialState,
   extractPastInterests,
   generateLearnerId,
+  selectEligiblePastInterests,
 } from '../memory/reducer.ts';
 import {
   buildAgentSystemPrompt,
@@ -223,6 +224,11 @@ export class DeepDiveAgent {
       options?.routingHint?.move ??
       selectNextPedagogicalMove(sessionWithUser, this.state.profile);
     const pastInterests = extractPastInterests(this.state, sessionId, 8);
+    const eligiblePastInterests = selectEligiblePastInterests(
+      session,
+      userMsg.text,
+      pastInterests,
+    );
     const shownMedia = collectShownMedia(session);
     const systemPrompt = buildAgentSystemPrompt(
       this.state.profile,
@@ -231,7 +237,7 @@ export class DeepDiveAgent {
       options?.blueprint,
       {
         voiceMode: options?.voiceMode,
-        pastInterests,
+        pastInterests: eligiblePastInterests,
         shownMedia,
         replyTo: options?.replyTo,
       },

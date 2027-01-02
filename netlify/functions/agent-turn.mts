@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import type { Config, Context } from '@netlify/functions';
+import { selectEligiblePastInterests } from '../../src/agent-core/memory/reducer.ts';
 import { buildAgentSystemPrompt } from '../../src/agent-core/pedagogy/policy.ts';
 import type {
   AgentTurnInput,
@@ -533,6 +534,11 @@ export async function handleAgentTurn(
           const prepared = await prepareRoutingAndParts();
           let decision = prepared.decision;
           const effectiveMove = decision.recommendedMove ?? body.targetMove;
+          const eligiblePastInterests = selectEligiblePastInterests(
+            body.session,
+            prepared.effectiveUserText,
+            mergedPastInterests,
+          );
           const systemInstruction = buildAgentSystemPrompt(
             body.profile,
             { ...body.session, inferredAudience: decision.inferredAudience },
@@ -541,7 +547,7 @@ export async function handleAgentTurn(
             {
               voiceMode: body.voiceMode,
               streamFormat: true,
-              pastInterests: mergedPastInterests,
+              pastInterests: eligiblePastInterests,
               shownMedia,
               replyTo: body.replyTo,
             },
@@ -650,6 +656,11 @@ export async function handleAgentTurn(
     const prepared = await prepareRoutingAndParts();
     let decision = prepared.decision;
     const effectiveMove = decision.recommendedMove ?? body.targetMove;
+    const eligiblePastInterests = selectEligiblePastInterests(
+      body.session,
+      prepared.effectiveUserText,
+      mergedPastInterests,
+    );
     const dynamicSystemInstruction = [
       body.systemPrompt,
       '',
@@ -658,9 +669,9 @@ export async function handleAgentTurn(
       `- Use pedagogical move: ${effectiveMove}`,
       `- Routing rationale: ${decision.reason}`,
       `- Respond directly to the user message and emit REAL, concrete blocks matching "${effectiveMove}".`,
-      mergedPastInterests.length > 0
-        ? `[Past User Interests]\n${mergedPastInterests
-            .slice(0, 6)
+      eligiblePastInterests.length > 0
+        ? `[Silent User Background — DO NOT mention unless directly relevant or explicitly requested; NEVER force metaphors]\n${eligiblePastInterests
+            .slice(0, 3)
             .map((p) => `- ${p.title}${p.keyTerms.length ? ` (${p.keyTerms.join(', ')})` : ''}`)
             .join('\n')}`
         : '',
