@@ -5,11 +5,14 @@ import {
   buildAgentSystemPrompt,
   createInitialState,
   DeepDiveAgent,
+  extractMediaQueries,
   inferAudienceHeuristic,
   LocalPocProvider,
   normalizeAgentTurnOutput,
   parseMicroRouterDecision,
   ResilientAgentProvider,
+  splitStreamPayload,
+  STREAM_JSON_DELIMITER,
   stripJsonFences,
   type AgentTurnInput,
   type AgentWorkspaceState,
@@ -271,8 +274,8 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
       undefined,
       { voiceMode: true },
     );
-    expect(prompt).toContain('[Voice Conversation Mode]');
-    expect(prompt).toContain('TTS');
+    expect(prompt).toContain('VOICE MODE:');
+    expect(prompt).toContain('spoken Korean sentences');
   });
 
   it('normalizes alias predict fields, rejects empty placeholders, and refuses silent fallback on 502', async () => {
@@ -361,5 +364,22 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
     expect(afterClear.sessions.length).toBe(0);
     expect(afterClear.activeSessionId).toBeNull();
     expect(afterClear.nodes.length).toBe(0);
+  });
+
+  it('splits streaming delimiter payloads, extracts media queries, and normalizes media blocks', () => {
+    const raw = `아파시멘토는 포도를 말려 풍미를 응축하는 기법이에요.\n${STREAM_JSON_DELIMITER}\n{"move":"lexicon_extract","mediaQueries":[{"query":"Appassimento","caption":"건조 과정"}],"videoQueries":[{"query":"아파시멘토 와인","title":"아파시멘토 3분 정리","reason":"건조 원리 이해"}],"blocks":[{"type":"media","title":"참고 자료","items":[{"kind":"image","title":"Appassimento","url":"https://en.wikipedia.org/wiki/Straw_wine","thumbnailUrl":"https://upload.wikimedia.org/example.jpg"},{"kind":"link","title":"잘못된 URL 제거","url":"javascript:alert(1)"}]}]}`;
+    const split = splitStreamPayload(raw);
+    expect(split.replyText).toContain('포도를 말려');
+    const json = JSON.parse(split.jsonPart) as unknown;
+    const queries = extractMediaQueries(json);
+    expect(queries.mediaQueries[0]?.query).toBe('Appassimento');
+    expect(queries.videoQueries[0]?.query).toBe('아파시멘토 와인');
+
+    const normalized = normalizeAgentTurnOutput(json, 'lexicon_extract', '아파시멘토', 'adult');
+    expect(normalized.blocks[0]?.type).toBe('media');
+    if (normalized.blocks[0]?.type === 'media') {
+      expect(normalized.blocks[0].items.length).toBe(1);
+      expect(normalized.blocks[0].items[0]?.url).toContain('https://');
+    }
   });
 });

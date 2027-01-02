@@ -3,6 +3,7 @@ import type {
   AgentTurnInput,
   AgentTurnResponseWithMeta,
   LLMProvider,
+  TurnStreamHooks,
 } from '../protocol/types.ts';
 
 function extractTopicKeyword(raw: string): string {
@@ -33,7 +34,10 @@ function shortPhrase(raw: string, maxLen = 12): string {
 export class LocalPocProvider implements LLMProvider {
   readonly id = 'local-poc-simulator';
 
-  async generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta> {
+  async generateTurn(
+    input: AgentTurnInput,
+    _hooks?: TurnStreamHooks,
+  ): Promise<AgentTurnResponseWithMeta> {
     const topic = extractTopicKeyword(input.session.title || input.userText);
     const inferredAudience =
       input.session.messages.length <= 1
@@ -258,6 +262,19 @@ export class LocalPocProvider implements LLMProvider {
               keyTakeaway: isKid
                 ? `"${topic}"을 볼 때 "왜 이렇게 달라졌지?" 한 번만 더 물으면 진짜 전문가가 돼!`
                 : `핵심은 단 하나: "${topic}"에서 결과보다 조건의 차이를 먼저 보는 습관이 취향의 출발점입니다.`,
+            },
+            {
+              type: 'media',
+              title: '함께 보면 좋은 자료',
+              items: [
+                {
+                  kind: 'video',
+                  title: `${topic} 핵심 정리 영상`,
+                  subtitle: '유튜브에서 짧은 해설 영상으로 바로 확인',
+                  url: `https://www.youtube.com/results?search_query=${encodeURIComponent(topic)}`,
+                  sourceLabel: 'YouTube',
+                },
+              ],
             },
           ],
           branchHooks: [

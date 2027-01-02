@@ -3,6 +3,7 @@ import type {
   AgentTurnResponseWithMeta,
   LLMProvider,
   RoutingDecision,
+  TurnStreamHooks,
 } from '../protocol/types.ts';
 import { AgentHttpError } from './httpProvider.ts';
 
@@ -46,9 +47,12 @@ export class ResilientAgentProvider implements LLMProvider {
     this.onStatusChange?.(next);
   }
 
-  async generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta> {
+  async generateTurn(
+    input: AgentTurnInput,
+    hooks?: TurnStreamHooks,
+  ): Promise<AgentTurnResponseWithMeta> {
     try {
-      const res = await this.primary.generateTurn(input);
+      const res = await this.primary.generateTurn(input, hooks);
       this.updateStatus({
         mode: 'live',
         model: res._meta?.model ?? res._meta?.routing?.model,
@@ -71,7 +75,7 @@ export class ResilientAgentProvider implements LLMProvider {
       const reason =
         err instanceof AgentHttpError ? (err.code ?? `HTTP ${err.status}`) : 'LOCAL_DEV_OFFLINE';
 
-      const fallbackRes = await this.fallback.generateTurn(input);
+      const fallbackRes = await this.fallback.generateTurn(input, hooks);
       this.updateStatus({
         mode: 'local-fallback',
         model: fallbackRes._meta?.model,

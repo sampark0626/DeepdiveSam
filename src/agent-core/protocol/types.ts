@@ -195,13 +195,30 @@ export interface BragBlock {
   answerReveal?: string;
 }
 
+export interface MediaItem {
+  kind: 'image' | 'video' | 'link';
+  title: string;
+  subtitle?: string;
+  url: string;
+  thumbnailUrl?: string;
+  sourceLabel?: string;
+  embedVideoId?: string;
+}
+
+export interface MediaBlock {
+  type: 'media';
+  title: string;
+  items: MediaItem[];
+}
+
 export type InteractiveBlock =
   | CoPlanBlock
   | PredictBlock
   | ContrastBlock
   | LexiconBlock
   | CalibrationBlock
-  | BragBlock;
+  | BragBlock
+  | MediaBlock;
 
 export interface BranchHook {
   id: string;
@@ -304,9 +321,16 @@ export interface AgentTurnResponseWithMeta extends AgentTurnOutput {
   };
 }
 
+export interface TurnStreamHooks {
+  onTextDelta?: (accumulatedText: string) => void;
+}
+
 export interface LLMProvider {
   readonly id: string;
-  generateTurn(input: AgentTurnInput): Promise<AgentTurnResponseWithMeta>;
+  generateTurn(
+    input: AgentTurnInput,
+    hooks?: TurnStreamHooks,
+  ): Promise<AgentTurnResponseWithMeta>;
 }
 
 export interface MemoryStore {

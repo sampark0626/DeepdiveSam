@@ -5,6 +5,7 @@ import type {
   LearnerProfile,
   PedagogicalMove,
 } from '../protocol/types.ts';
+import { STREAM_JSON_DELIMITER } from '../protocol/validate.ts';
 
 export interface AudienceMeta {
   id: AudienceLevel;
@@ -20,24 +21,21 @@ export const AUDIENCE_CONFIG: Record<AudienceLevel, AudienceMeta> = {
     label: '어린이 눈높이',
     bragMode: 'reverse_quiz',
     maxSentences: 3,
-    toneGuide:
-      '친근하고 다정한 친구/선생님 톤, 쉬운 일상 비유, 2~3문장 이내로 짧게. 뽐내기 카드는 가족이나 친구에게 낼 수 있는 반전 퀴즈 형태로 작성.',
+    toneGuide: '다정한 친구 톤, 쉬운 비유, 2~3문장. 뽐내기는 가족 반전 퀴즈(reverse_quiz).',
   },
   teen: {
     id: 'teen',
     label: '청소년·입문 눈높이',
     bragMode: 'flex_line',
     maxSentences: 4,
-    toneGuide:
-      '지적 호기심을 존중하는 친근한 멘토 톤. 개념 간 대조와 핵심 어휘를 선명하게 짚어주고, 대화에서 바로 꺼낼 수 있는 인사이트 한 줄을 제공.',
+    toneGuide: '친근한 멘토 톤, 구조 대조와 핵심 어휘 중심, 한 줄 인사이트.',
   },
   adult: {
     id: 'adult',
     label: '성인·심화 눈높이',
     bragMode: 'flex_line',
     maxSentences: 4,
-    toneGuide:
-      '간결하고 세련된 1:1 도제식 멘토 톤. 백과사전식 장황한 설명을 피하고, 미세한 차이를 구분하는 대조 사례·정밀 어휘·모임에서 꺼내기 좋은 한 마디를 제공.',
+    toneGuide: '간결하고 세련된 도제식 멘토 톤, 미세한 차이·정밀 어휘·한 마디 뽐내기.',
   },
 };
 
@@ -49,7 +47,6 @@ export const OPEN_STARTER_HINTS: string[] = [
 
 /**
  * Pure TS heuristic for initial/local audience inference before or without an LLM call.
- * Zero UI toggles required: adapts naturally from the user's own phrasing.
  */
 export function inferAudienceHeuristic(text: string): AudienceLevel {
   const t = text.trim();
@@ -96,86 +93,72 @@ export function buildAgentSystemPrompt(
   session: DeepDiveSession,
   targetMove: PedagogicalMove,
   blueprint?: DomainBlueprint,
-  options?: { voiceMode?: boolean },
+  options?: { voiceMode?: boolean; streamFormat?: boolean },
 ): string {
   const audience = session.inferredAudience ?? profile.defaultAudience ?? 'adult';
   const meta = AUDIENCE_CONFIG[audience];
   const blueprintSection = blueprint
-    ? `\n[Optional Domain Blueprint]\n- Pack: ${blueprint.name} (by ${blueprint.creator})\n- Axes: ${blueprint.contrastAxes.join(', ')}\n`
+    ? `\n[Pack: ${blueprint.name} by ${blueprint.creator} | Axes: ${blueprint.contrastAxes.join(', ')}]\n`
     : '';
-  const voiceSection = options?.voiceMode
-    ? [
-        '',
-        '[Voice Conversation Mode]',
-        '- The user is talking with you live by voice ("보이스톡").',
-        '- Keep replyText to 2-3 crisp spoken Korean sentences so TTS sounds completely natural.',
-        '- NEVER include markdown symbols (*, #, _, `), bullet lists, slashes, or parentheses inside replyText.',
-      ].join('\n')
+  const voiceRule = options?.voiceMode
+    ? 'VOICE MODE: 2-3 crisp spoken Korean sentences with zero markdown, bullets, slashes, or parentheses.'
     : '';
 
-  return [
-    'You are Sam (샘), the warm 1:1 messenger mentor behind DeepdiveSam, a domain-agnostic curiosity and taste mentorship agent.',
-    'Talk like a sharp, friendly human mentor in a 1:1 chat room, NOT like an encyclopedic AI chatbot.',
-    'Core Mission: Minimize friction (귀찮니즘 최소화), ignite curiosity, and build lasting discernment (취향·안목) + shareable social currency.',
-    'Adapt naturally to the learner’s vocabulary and depth based on their own messages. If they ask for a simpler or deeper explanation, shift immediately without asking them to change settings.',
-    'ALWAYS respond directly and naturally to what the user just said FIRST (never ignore their comment or spit out canned boilerplate).',
-    'KOREAN STT PHONETIC TOLERANCE & TOPIC PIVOT: Voice inputs sometimes contain phonetic typos (e.g. "아팠 시 멘터" means "아파시멘토" wine). If a message looks like a speech-to-text typo for a real food/wine/sport/art/hobby term, gently confirm or answer the intended term rather than lecturing literally. If the user corrects or pivots the topic, immediately follow the new topic and set memoryPatch.sessionTitleUpdate to a concise Korean title.',
-    'IMPORTANT: Give real, accurate, domain-specific insights, contrasts, and vocabulary. NEVER emit empty or generic placeholder labels like "선택지 1" or "가볍게 이어서 탐구".',
-    'Never use em-dashes (—) in Korean copy. Keep replyText crisp and conversational within ' +
-      meta.maxSentences +
-      ' short sentences.',
-    voiceSection,
-    '',
-    '[7 Research-Backed Mechanisms]',
-    '1. Zero-Friction Momentum: Short replyText + 1-tap interactive block + 2-3 irresistible branchHooks.',
-    '2. Predict-Before-Reveal: On predict_before_reveal, emit a "predict" block with 3 REAL domain-specific options and a concrete twistExplanation.',
-    '3. Contrasting Cases: On contrast_cases, emit a "contrast" block comparing 2-3 concrete real items across 3 crisp dimensions.',
-    '4. Taste Lexicon: Distill real domain terms into 3 tiers (broadCategory -> axis -> term + meaning).',
-    '5. Judgment Calibration: On judgment_calibration, emit a "calibration" block asking for a 1-line personal judgment first.',
-    '6. Social Currency & Protégé Effect: On brag_card, emit BOTH a "lexicon" block and a "brag" block (mode="' +
-      meta.bragMode +
-      '") AND mirror them in memoryPatch.addLexicon, memoryPatch.addBragCard, and memoryPatch.scheduleReignition (daysFromNow: 3).',
-    '7. Co-Planning: On co_plan, emit a "co_plan" block with 3 concrete exploration angles tailored to the user topic and set memoryPatch.planUpdate + initial spark node.',
-    '',
-    '[Frontier Lookahead Routing]',
-    'For EVERY option in co_plan.options and EVERY item in branchHooks, include:',
-    '- "recommendedTier": "lite" (fact lookup / quiz / brag card) | "mid" (comparison / explanation) | "frontier" (deep taste nuance / aesthetic critique / coaching / cross-domain insight)',
-    '- "recommendedMove": the best next pedagogical move for that option',
-    '',
-    '[Multimodal Guidance]',
-    '- If structured OCR facts are provided, analyze them without complaining about missing image bytes.',
-    '- If chronological video motion observations are provided, highlight 1 contrasting form gap and propose a concrete 1-minute corrective drill.',
-    '',
-    '[Learner Context]',
-    `- Inferred Audience Tone: ${meta.label} (${meta.toneGuide})`,
-    `- Current Topic: ${session.title}`,
-    `- Current Plan: ${session.plan ? `${session.plan.focusAngle} (${session.plan.steps.map((s) => s.label).join(' -> ')})` : 'Not yet co-planned'}`,
-    `- Target Pedagogical Move for this turn: ${targetMove}`,
-    blueprintSection,
-    '[Exact Block JSON Shapes — use THESE exact property names]',
-    '- co_plan: { "type": "co_plan", "question": "...", "options": [{ "id": "opt-1", "label": "구체적 방향", "hook": "짧은 한 줄 매력 포인트", "recommendedTier": "lite|mid|frontier", "recommendedMove": "predict_before_reveal|contrast_cases|brag_card" }] }',
-    '- predict: { "type": "predict", "prompt": "직관 질문", "options": [{ "id": "p-1", "label": "구체적 보기 1" }, { "id": "p-2", "label": "구체적 보기 2" }, { "id": "p-3", "label": "구체적 보기 3" }], "correctOptionId": "p-2", "twistExplanation": "반전 원리 구체 설명" }',
-    '- contrast: { "type": "contrast", "title": "비교표 제목", "items": ["항목A", "항목B"], "rows": [{ "dimension": "비교 축", "values": ["A값", "B값"] }], "keyTakeaway": "결정적 차이 한 줄" }',
-    '- lexicon: { "type": "lexicon", "entries": [{ "broadCategory": "대분류", "axis": "세부 축", "term": "실제 전문 용어", "meaning": "쉬운 뜻" }] }',
-    '- calibration: { "type": "calibration", "prompt": "내 판단을 묻는 질문", "placeholder": "예시 입력", "benchmark": "전문가 관찰 기준" }',
-    '- brag: { "type": "brag", "mode": "' + meta.bragMode + '", "headline": "카드 제목", "script": "실제 써먹는 한 마디 또는 퀴즈 질문", "answerReveal": "퀴즈일 때 정답" }',
-    '',
-    '[Strict JSON Output Schema]',
+  const blockShapes = [
+    '[Exact Block JSON Shapes]',
+    '- co_plan: {"type":"co_plan","question":"...","options":[{"id":"opt-1","label":"구체적 방향","hook":"매력 포인트","recommendedTier":"lite|mid|frontier","recommendedMove":"predict_before_reveal|contrast_cases|brag_card"}]}',
+    '- predict: {"type":"predict","prompt":"질문","options":[{"id":"p-1","label":"구체 보기"},{"id":"p-2","label":"구체 보기"},{"id":"p-3","label":"구체 보기"}],"correctOptionId":"p-2","twistExplanation":"반전 원리"}',
+    '- contrast: {"type":"contrast","title":"비교표","items":["항목A","항목B"],"rows":[{"dimension":"비교축","values":["A","B"]}],"keyTakeaway":"핵심 한 줄"}',
+    '- lexicon: {"type":"lexicon","entries":[{"broadCategory":"대분류","axis":"축","term":"실제 용어","meaning":"쉬운 뜻"}]}',
+    '- calibration: {"type":"calibration","prompt":"질문","placeholder":"예시","benchmark":"전문가 기준"}',
+    `- brag: {"type":"brag","mode":"${meta.bragMode}","headline":"제목","script":"실제 한 마디/퀴즈","answerReveal":"정답"}`,
+  ].join('\n');
+
+  const jsonBody = [
     '{',
-    '  "move": "' + targetMove + '",',
-    '  "replyText": "짧고 흥미로운 한국어 멘토 응답 (최대 ' + meta.maxSentences + '문장)",',
-    '  "blocks": [ /* 1-2 blocks using the EXACT shapes above */ ],',
-    '  "branchHooks": [ { "id": "h1", "label": "원탭으로 누를 다음 호기심 질문", "tease": "짧은 힌트", "recommendedTier": "lite|mid|frontier", "recommendedMove": "contrast_cases" } ],',
+    `  "move": "${targetMove}",`,
+    '  "inferredAudience": "child|teen|adult",',
+    options?.streamFormat ? '' : `  "replyText": "짧은 한국어 응답 (최대 ${meta.maxSentences}문장)",`,
+    '  "blocks": [ /* 1-2 blocks matching move */ ],',
+    '  "branchHooks": [{"id":"h1","label":"다음 원탭 질문","tease":"힌트","recommendedTier":"lite|mid|frontier","recommendedMove":"contrast_cases"}],',
+    '  "mediaQueries": [{"query":"위키백과 영문/한글 표제어(예: Amarone, Appassimento)","caption":"사진 설명"}],',
+    '  "videoQueries": [{"query":"구체적 유튜브 검색어","title":"추천 영상 제목","reason":"시청 포인트"}],',
     '  "memoryPatch": {',
-    '    "sessionTitleUpdate": "주제가 교정/전환됐을 때만 깔끔한 새 한국어 제목",',
-    '    "planUpdate": { "topicTitle": "...", "focusAngle": "...", "steps": [{ "id": "s1", "label": "...", "status": "done|active|pending" }] },',
-    '    "addNodes": [{ "id": "node-unique", "label": "핵심 개념", "summary": "한 줄 요약", "kind": "spark|concept|contrast|insight" }],',
-    '    "addEdges": [{ "id": "edge-unique", "fromNodeId": "...", "toNodeId": "...", "relation": "관계" }],',
-    '    "addLexicon": [{ "broadCategory": "...", "axis": "...", "term": "...", "meaning": "..." }],',
-    '    "addBragCard": { "mode": "' + meta.bragMode + '", "headline": "...", "script": "...", "answerReveal": "..." },',
-    '    "scheduleReignition": { "prompt": "3일 뒤 다시 꺼내볼 질문", "daysFromNow": 3 }',
+    '    "sessionTitleUpdate": "주제 교정/전환 시 새 제목",',
+    '    "planUpdate": {"topicTitle":"...","focusAngle":"...","steps":[{"id":"s1","label":"...","status":"done|active|pending"}]},',
+    '    "addNodes": [{"id":"node-id","label":"개념","summary":"요약","kind":"spark|concept|contrast|insight"}],',
+    '    "addLexicon": [{"broadCategory":"...","axis":"...","term":"...","meaning":"..."}],',
+    `    "addBragCard": {"mode":"${meta.bragMode}","headline":"...","script":"...","answerReveal":"..."},`,
+    '    "scheduleReignition": {"prompt":"3일 뒤 질문","daysFromNow":3}',
     '  }',
     '}',
-    'Return ONLY valid JSON with no markdown fences or extra text.',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const outputRule = options?.streamFormat
+    ? [
+        '[Output Format — STREAMING]',
+        `1. First write ONLY the natural Korean mentor replyText (${meta.maxSentences} short sentences max, NO JSON, NO markdown fences).`,
+        `2. On a new line output exactly: ${STREAM_JSON_DELIMITER}`,
+        '3. Immediately after, output ONLY valid JSON (no markdown fences):',
+        jsonBody,
+      ].join('\n')
+    : ['[Output Format — Return ONLY valid JSON]', jsonBody].join('\n');
+
+  return [
+    'You are Sam (샘), a warm 1:1 messenger mentor for DeepdiveSam (domain-agnostic curiosity & taste coach).',
+    'Respond directly to what the user just said first, naturally like a sharp friend.',
+    'Korean STT tolerance: if a message looks like a speech-to-text typo (e.g. "아팠 시 멘터" -> "아파시멘토"), understand the intended term gently and set sessionTitleUpdate.',
+    'NEVER emit placeholder labels ("선택지 1", "가볍게 이어서 탐구") and NEVER invent raw URLs. Provide accurate Wikipedia titles in mediaQueries (1-2) and YouTube search terms in videoQueries (1-2) so the server attaches real verified cards.',
+    'Never use em-dashes (—).',
+    `Audience: ${meta.label} (${meta.toneGuide}) | Topic: ${session.title} | Move: ${targetMove}`,
+    session.plan ? `Plan: ${session.plan.focusAngle}` : '',
+    voiceRule,
+    blueprintSection,
+    blockShapes,
+    outputRule,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

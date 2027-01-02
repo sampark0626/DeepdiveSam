@@ -95,6 +95,7 @@ export class DeepDiveAgent {
       voiceMode?: boolean;
       blueprint?: DomainBlueprint;
       nowIso?: string;
+      onTextDelta?: (accumulatedText: string) => void;
     },
   ): Promise<StartSessionResult> {
     const nowIso = options?.nowIso ?? new Date().toISOString();
@@ -133,6 +134,7 @@ export class DeepDiveAgent {
       voiceMode: options?.voiceMode,
       blueprint: options?.blueprint,
       nowIso,
+      onTextDelta: options?.onTextDelta,
     });
 
     const updatedSession = this.state.sessions.find((s) => s.id === sessionId)!;
@@ -155,6 +157,7 @@ export class DeepDiveAgent {
       routingHint?: RoutingHint;
       blueprint?: DomainBlueprint;
       nowIso?: string;
+      onTextDelta?: (accumulatedText: string) => void;
     },
   ): Promise<AgentTurnResponseWithMeta> {
     const nowIso = options?.nowIso ?? new Date().toISOString();
@@ -189,21 +192,24 @@ export class DeepDiveAgent {
       { voiceMode: options?.voiceMode },
     );
 
-    const turnOutput = await this.provider.generateTurn({
-      sessionId,
-      userText: userMsg.text,
-      image: options?.image,
-      videoKeyframes: options?.videoKeyframes,
-      audioClip: options?.audioClip,
-      voiceMode: options?.voiceMode,
-      selectedOptionId: options?.selectedOptionId,
-      routingHint: options?.routingHint,
-      targetMove,
-      profile: this.state.profile,
-      session: sessionWithUser,
-      systemPrompt,
-      blueprint: options?.blueprint,
-    });
+    const turnOutput = await this.provider.generateTurn(
+      {
+        sessionId,
+        userText: userMsg.text,
+        image: options?.image,
+        videoKeyframes: options?.videoKeyframes,
+        audioClip: options?.audioClip,
+        voiceMode: options?.voiceMode,
+        selectedOptionId: options?.selectedOptionId,
+        routingHint: options?.routingHint,
+        targetMove,
+        profile: this.state.profile,
+        session: sessionWithUser,
+        systemPrompt,
+        blueprint: options?.blueprint,
+      },
+      options?.onTextDelta ? { onTextDelta: options.onTextDelta } : undefined,
+    );
 
     const transcript = turnOutput._meta?.transcript?.trim();
     const resolvedUserMessages = transcript

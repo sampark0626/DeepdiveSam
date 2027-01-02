@@ -20,10 +20,64 @@ const VALID_MOVES = new Set<PedagogicalMove>([
 
 const VALID_TIERS = new Set<ModelTier>(['lite', 'mid', 'frontier']);
 
+export const STREAM_JSON_DELIMITER = '<<<JSON>>>';
+
 export function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
   const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
+}
+
+export function splitStreamPayload(raw: string): { replyText: string; jsonPart: string } {
+  const idx = raw.indexOf(STREAM_JSON_DELIMITER);
+  if (idx !== -1) {
+    return {
+      replyText: raw.slice(0, idx).trim(),
+      jsonPart: stripJsonFences(raw.slice(idx + STREAM_JSON_DELIMITER.length)),
+    };
+  }
+  const stripped = stripJsonFences(raw);
+  if (stripped.startsWith('{') && stripped.endsWith('}')) {
+    return { replyText: '', jsonPart: stripped };
+  }
+  return { replyText: raw.trim(), jsonPart: '{}' };
+}
+
+export interface ExtractedMediaQueries {
+  mediaQueries: { query: string; caption?: string }[];
+  videoQueries: { query: string; title?: string; reason?: string }[];
+}
+
+export function extractMediaQueries(rawJsonObj: unknown): ExtractedMediaQueries {
+  if (!rawJsonObj || typeof rawJsonObj !== 'object') {
+    return { mediaQueries: [], videoQueries: [] };
+  }
+  const obj = rawJsonObj as Record<string, unknown>;
+
+  const mediaQueries = Array.isArray(obj.mediaQueries)
+    ? obj.mediaQueries
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        .map((m) => ({
+          query: asString(m.query),
+          caption: asString(m.caption) || undefined,
+        }))
+        .filter((m) => Boolean(m.query))
+        .slice(0, 2)
+    : [];
+
+  const videoQueries = Array.isArray(obj.videoQueries)
+    ? obj.videoQueries
+        .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object'))
+        .map((v) => ({
+          query: asString(v.query),
+          title: asString(v.title) || undefined,
+          reason: asString(v.reason) || undefined,
+        }))
+        .filter((v) => Boolean(v.query))
+        .slice(0, 2)
+    : [];
+
+  return { mediaQueries, videoQueries };
 }
 
 function asString(val: unknown, fallback = ''): string {
@@ -210,6 +264,38 @@ function normalizeBlock(raw: unknown, audience: AudienceLevel): InteractiveBlock
           : '대화에서 자연스럽게 꺼내는 한 마디'),
       script,
       answerReveal: asString(obj.answerReveal) || undefined,
+    };
+  }
+
+  if (type === 'media' && Array.isArray(obj.items)) {
+    const items = obj.items
+      .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+      .map((i) => {
+        const url = asString(i.url);
+        const title = asString(i.title);
+        if (!url.startsWith('https://') || !title) return null;
+        const kind =
+          i.kind === 'image' || i.kind === 'video' || i.kind === 'link'
+            ? (i.kind as 'image' | 'video' | 'link')
+            : 'link';
+        const thumbnailUrl = asString(i.thumbnailUrl);
+        return {
+          kind,
+          title,
+          subtitle: asString(i.subtitle) || undefined,
+          url,
+          thumbnailUrl: thumbnailUrl.startsWith('https://') ? thumbnailUrl : undefined,
+          sourceLabel: asString(i.sourceLabel) || undefined,
+          embedVideoId: asString(i.embedVideoId) || undefined,
+        };
+      })
+      .filter((i): i is NonNullable<typeof i> => i !== null)
+      .slice(0, 4);
+    if (items.length === 0) return null;
+    return {
+      type: 'media',
+      title: asString(obj.title, '함께 보면 좋은 자료'),
+      items,
     };
   }
 

@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   createInitialState,
   DEFAULT_TIER_MODELS,
+  STREAM_JSON_DELIMITER,
   type AgentTurnInput,
 } from '../../../src/agent-core/index.ts';
 import {
   handleAgentTurn,
   type GenerateTextArgs,
 } from '../agent-turn.mts';
+import { enrichMediaBlock } from '../mediaEnricher.ts';
 
 function makeSampleInput(overrides?: Partial<AgentTurnInput>): AgentTurnInput {
   const base = createInitialState('adult');
@@ -343,5 +345,82 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     const data = (await res.json()) as { _meta: { model: string; routing: { tier: string } } };
     expect(data._meta.routing.tier).toBe('mid');
     expect(data._meta.model).toBe(DEFAULT_TIER_MODELS.mid);
+  });
+
+  it('enriches real Wikipedia image + YouTube video discovery card via enrichMediaBlock', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('wikipedia.org/api/rest_v1/page/summary/')) {
+        return Response.json({
+          title: 'Amarone',
+          description: 'Italian dry red wine',
+          thumbnail: { source: 'https://upload.wikimedia.org/amarone.jpg' },
+          content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Amarone' } },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const block = await enrichMediaBlock({
+      mediaQueries: [{ query: 'Amarone', caption: '북부 발폴리첼라 와인' }],
+      videoQueries: [{ query: '아마로네 와인 소개', title: '아마로네 핵심 정리', reason: '건조 공법 비교' }],
+      fetchFn: mockFetch,
+    });
+
+    expect(block?.type).toBe('media');
+    expect(block?.items.length).toBe(2);
+    expect(block?.items[0]?.thumbnailUrl).toBe('https://upload.wikimedia.org/amarone.jpg');
+    expect(block?.items[1]?.kind).toBe('video');
+    expect(block?.items[1]?.url).toContain('youtube.com/results');
+  });
+
+  it('streams SSE text deltas immediately and appends enriched media block in done event', async () => {
+    const req = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(makeSampleInput()),
+    });
+
+    const mockFetch: typeof fetch = async () =>
+      Response.json({
+        title: 'Coffee',
+        description: 'Brewed drink',
+        thumbnail: { source: 'https://upload.wikimedia.org/coffee.jpg' },
+        content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Coffee' } },
+      });
+
+    const res = await handleAgentTurn(req, {
+      hasGatewayEnv: () => true,
+      fetchFn: mockFetch,
+      generateStream: async function* () {
+        yield '커피가 식으면 혀가 산미를 ';
+        yield '더 또렷하게 느껴요.\n';
+        yield `${STREAM_JSON_DELIMITER}\n`;
+        yield JSON.stringify({
+          move: 'predict_before_reveal',
+          inferredAudience: 'adult',
+          blocks: [],
+          mediaQueries: [{ query: 'Coffee' }],
+          videoQueries: [{ query: '커피 산미 온도 차이', title: '온도별 커피 맛 비교' }],
+          branchHooks: [
+            { id: 'h1', label: '산미 vs 쓴맛 온도 변화', tease: '비교' },
+            { id: 'h2', label: '카페에서 써먹는 한 마디', tease: '뽐내기' },
+          ],
+        });
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const body = await res.text();
+    expect(body).toContain('event: text');
+    expect(body).toContain('커피가 식으면');
+    expect(body).not.toContain(`"delta":"${STREAM_JSON_DELIMITER}`);
+    expect(body).toContain('event: done');
+    expect(body).toContain('upload.wikimedia.org/coffee.jpg');
+    expect(body).toContain('youtube.com/results');
   });
 });

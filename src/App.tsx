@@ -76,6 +76,8 @@ export function App() {
 
   const [state, setState] = useState(() => agent.getState());
   const [busy, setBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
 
   const activeSession =
     state.sessions.find((s) => s.id === state.activeSessionId) ?? null;
@@ -132,6 +134,8 @@ export function App() {
     ) => {
       setBusy(true);
       setNoticeText(null);
+      setStreamingText('');
+      setPendingUserText(text.trim() || (options?.audioClip ? '음성 메시지' : null));
       if (options?.fromVoiceMode) setVoiceState('thinking');
 
       try {
@@ -147,6 +151,7 @@ export function App() {
             videoKeyframes: options?.videoKeyframes,
             audioClip: options?.audioClip,
             voiceMode,
+            onTextDelta: (acc) => setStreamingText(acc),
           });
           setState(res.state);
           replyText = res.turnOutput.replyText;
@@ -158,6 +163,7 @@ export function App() {
             videoKeyframes: options?.videoKeyframes,
             audioClip: options?.audioClip,
             voiceMode,
+            onTextDelta: (acc) => setStreamingText(acc),
           });
           setState(agent.getState());
           replyText = res.replyText;
@@ -180,6 +186,8 @@ export function App() {
         setNoticeText(msg);
         if (options?.fromVoiceMode) setVoiceState('idle');
       } finally {
+        setStreamingText('');
+        setPendingUserText(null);
         setBusy(false);
       }
     },
@@ -349,6 +357,8 @@ export function App() {
         <MessengerRoom
           session={activeSession}
           busy={busy}
+          streamingText={streamingText}
+          pendingUserText={pendingUserText}
           isListening={voiceState === 'listening' && !voiceOverlayOpen}
           interimText={interimText}
           noticeText={noticeText}

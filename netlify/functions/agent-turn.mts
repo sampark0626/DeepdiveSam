@@ -1,12 +1,18 @@
 import { GoogleGenAI } from '@google/genai';
 import type { Config, Context } from '@netlify/functions';
+import { buildAgentSystemPrompt } from '../../src/agent-core/pedagogy/policy.ts';
 import type {
   AgentTurnInput,
+  AgentTurnResponseWithMeta,
+  AudienceLevel,
   ModelTier,
   RoutingDecision,
 } from '../../src/agent-core/protocol/types.ts';
 import {
+  extractMediaQueries,
   normalizeAgentTurnOutput,
+  splitStreamPayload,
+  STREAM_JSON_DELIMITER,
   stripJsonFences,
 } from '../../src/agent-core/protocol/validate.ts';
 import {
@@ -15,6 +21,7 @@ import {
   parseMicroRouterDecision,
   resolveModelForTier,
 } from '../../src/agent-core/routing/router.ts';
+import { enrichMediaBlock } from './mediaEnricher.ts';
 
 export const config: Config = {
   path: '/api/agent-turn',
@@ -46,34 +53,21 @@ export interface GenerateTextArgs {
 export interface AgentTurnDeps {
   hasGatewayEnv?: () => boolean;
   modelOverrides?: Partial<Record<ModelTier, string>>;
+  youtubeApiKey?: string;
+  fetchFn?: typeof fetch;
   generateText?: (args: GenerateTextArgs) => Promise<string>;
+  generateStream?: (args: GenerateTextArgs) => AsyncIterable<string>;
 }
 
 const IMAGE_DATA_URL_REGEX = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/;
 const AUDIO_DATA_URL_REGEX = /^data:(audio\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/;
+const VALID_AUDIENCES = new Set<AudienceLevel>(['child', 'teen', 'adult']);
 
-function parseImageInlinePart(dataUrl?: string): MultimodalPart | null {
+function parseInlinePart(dataUrl: string | undefined, regex: RegExp): MultimodalPart | null {
   if (!dataUrl) return null;
-  const match = dataUrl.match(IMAGE_DATA_URL_REGEX);
+  const match = dataUrl.match(regex);
   if (!match) return null;
-  return {
-    inlineData: {
-      mimeType: match[1],
-      data: match[2],
-    },
-  };
-}
-
-function parseAudioInlinePart(dataUrl?: string): MultimodalPart | null {
-  if (!dataUrl) return null;
-  const match = dataUrl.match(AUDIO_DATA_URL_REGEX);
-  if (!match) return null;
-  return {
-    inlineData: {
-      mimeType: match[1],
-      data: match[2],
-    },
-  };
+  return { inlineData: { mimeType: match[1], data: match[2] } };
 }
 
 function buildConversationSummary(body: AgentTurnInput): string {
@@ -105,20 +99,16 @@ function buildMainUserParts(
     .join('\n');
 
   const parts: MultimodalPart[] = [{ text: promptText }];
-
   if (options?.includeImage) {
-    const imgPart = parseImageInlinePart(body.image?.dataUrl);
+    const imgPart = parseInlinePart(body.image?.dataUrl, IMAGE_DATA_URL_REGEX);
     if (imgPart) parts.push(imgPart);
   }
-
   return parts;
 }
 
 async function defaultGenerateText(args: GenerateTextArgs): Promise<string> {
-  // Official SDK with zero args automatically uses Netlify AI Gateway injected env vars.
   const ai = new GoogleGenAI({});
   const thinkingBudget = args.tier === 'frontier' ? 512 : 0;
-
   const controller = new AbortController();
   const timeoutMs = args.tier === 'frontier' ? 18000 : 12000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -139,6 +129,92 @@ async function defaultGenerateText(args: GenerateTextArgs): Promise<string> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function* defaultGenerateStream(args: GenerateTextArgs): AsyncIterable<string> {
+  const ai = new GoogleGenAI({});
+  const thinkingBudget = args.tier === 'frontier' ? 512 : 0;
+  const controller = new AbortController();
+  const timeoutMs = args.tier === 'frontier' ? 22000 : 16000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const stream = await ai.models.generateContentStream({
+      model: args.model,
+      contents: [{ role: 'user', parts: args.parts }],
+      config: {
+        ...(args.systemInstruction ? { systemInstruction: args.systemInstruction } : {}),
+        thinkingConfig: { thinkingBudget },
+        temperature: 0.6,
+        abortSignal: controller.signal,
+      },
+    });
+    for await (const chunk of stream) {
+      if (chunk.text) yield chunk.text;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function makeSseLine(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+async function finalizeTurnPayload(args: {
+  body: AgentTurnInput;
+  effectiveUserText: string;
+  replyTextOverride?: string;
+  parsedJson: unknown;
+  decision: RoutingDecision;
+  transcript?: string;
+  youtubeApiKey?: string;
+  fetchFn?: typeof fetch;
+}): Promise<AgentTurnResponseWithMeta> {
+  const jsonObj =
+    args.parsedJson && typeof args.parsedJson === 'object'
+      ? (args.parsedJson as Record<string, unknown>)
+      : {};
+
+  const inferredAudience: AudienceLevel =
+    typeof jsonObj.inferredAudience === 'string' &&
+    VALID_AUDIENCES.has(jsonObj.inferredAudience as AudienceLevel)
+      ? (jsonObj.inferredAudience as AudienceLevel)
+      : args.decision.inferredAudience;
+
+  const finalDecision: RoutingDecision = {
+    ...args.decision,
+    inferredAudience,
+  };
+
+  const normalized = normalizeAgentTurnOutput(
+    {
+      ...jsonObj,
+      ...(args.replyTextOverride ? { replyText: args.replyTextOverride } : {}),
+    },
+    finalDecision.recommendedMove ?? args.body.targetMove,
+    args.body.session.title || args.effectiveUserText,
+    inferredAudience,
+  );
+
+  const { mediaQueries, videoQueries } = extractMediaQueries(jsonObj);
+  const mediaBlock = await enrichMediaBlock({
+    mediaQueries,
+    videoQueries,
+    youtubeApiKey: args.youtubeApiKey,
+    fetchFn: args.fetchFn,
+  });
+
+  return {
+    ...normalized,
+    blocks: mediaBlock ? [...normalized.blocks, mediaBlock] : normalized.blocks,
+    _meta: {
+      provider: 'netlify-ai-gateway',
+      model: finalDecision.model,
+      routing: finalDecision,
+      ...(args.transcript ? { transcript: args.transcript } : {}),
+    },
+  };
 }
 
 export async function handleAgentTurn(
@@ -183,20 +259,26 @@ export async function handleAgentTurn(
     mid: process.env.DEEPDIVE_MODEL_MID,
     frontier: process.env.DEEPDIVE_MODEL_FRONTIER,
   };
+  const youtubeApiKey = deps?.youtubeApiKey ?? process.env.YOUTUBE_API_KEY;
   const generateText = deps?.generateText ?? defaultGenerateText;
+  const generateStream = deps?.generateStream ?? defaultGenerateStream;
+  const wantsSse = (req.headers.get('accept') ?? '').includes('text/event-stream');
 
   const hasImage = Boolean(body.image?.dataUrl);
   const hasVideoKeyframes = Boolean(body.videoKeyframes?.frames?.length);
   const liteModel = resolveModelForTier('lite', modelOverrides);
   const midModel = resolveModelForTier('mid', modelOverrides);
   const frontierModel = resolveModelForTier('frontier', modelOverrides);
+  const sessionAudience: AudienceLevel =
+    body.session.inferredAudience ?? body.profile.defaultAudience ?? 'adult';
 
-  try {
+  // ---- Helper: Pre-stage routing & multimodal extraction ----
+  const prepareRoutingAndParts = async () => {
     let effectiveUserText = body.userText?.trim() ?? '';
     let transcript: string | undefined;
 
     if (hasAudioClip && body.audioClip) {
-      const audioPart = parseAudioInlinePart(body.audioClip.dataUrl);
+      const audioPart = parseInlinePart(body.audioClip.dataUrl, AUDIO_DATA_URL_REGEX);
       if (audioPart) {
         const transcribed = (
           await generateText({
@@ -227,30 +309,13 @@ export async function handleAgentTurn(
     let extractedContextText: string | undefined;
     let sendImageToFinalModel = false;
 
-    // Path 1: Frontier Lookahead — 0 extra classifier calls when user taps a pre-planned option
-    const sessionAudience =
-      body.session.inferredAudience ?? body.profile.defaultAudience ?? 'adult';
-
-    if (body.routingHint?.tier && !hasImage && !hasVideoKeyframes && !hasAudioClip) {
-      decision = {
-        tier: body.routingHint.tier,
-        model: resolveModelForTier(body.routingHint.tier, modelOverrides),
-        source: 'frontier_lookahead',
-        modality: 'text',
-        needsCascade: false,
-        inferredAudience: sessionAudience,
-        reason: '프런티어 선행 설계 경로 직행',
-        recommendedMove: body.routingHint.move ?? body.targetMove,
-      };
-    }
-    // Path 2: Video Keyframes 2-Stage Cascade (Mid observes frames -> Frontier coaches text-only)
-    else if (hasVideoKeyframes && body.videoKeyframes) {
+    if (hasVideoKeyframes && body.videoKeyframes) {
       const frameParts: MultimodalPart[] = [
         { text: buildCascadeExtractPrompt('video_keyframes', effectiveUserText) },
       ];
       for (const frame of body.videoKeyframes.frames.slice(0, 6)) {
         frameParts.push({ text: `[Frame at ${frame.timestampSec.toFixed(1)}s]` });
-        const part = parseImageInlinePart(frame.dataUrl);
+        const part = parseInlinePart(frame.dataUrl, IMAGE_DATA_URL_REGEX);
         if (part) frameParts.push(part);
       }
 
@@ -272,9 +337,34 @@ export async function handleAgentTurn(
         reason: `영상 ${body.videoKeyframes.frames.length}컷 중급 관찰 후 프런티어 코칭`,
         recommendedMove: body.targetMove,
       };
-    }
-    // Path 3: Micro-AI Dynamic Classifier for unexpected free-text or photo/screenshot
-    else {
+    } else if (wantsSse && !hasAudioClip) {
+      // 1-Hop Fast Streaming Path: skip blocking serial classifier call for snappy ~1s TTFT
+      const fastTier: ModelTier = body.routingHint?.tier ?? 'mid';
+      decision = {
+        tier: fastTier,
+        model: resolveModelForTier(fastTier, modelOverrides),
+        source: body.routingHint?.tier ? 'frontier_lookahead' : 'micro_ai_classifier',
+        modality: hasImage ? 'image_aesthetic' : 'text',
+        needsCascade: false,
+        inferredAudience: sessionAudience,
+        reason: body.routingHint?.tier
+          ? '프런티어 선행 설계 경로 직행'
+          : '1-Hop 고속 스트리밍 (단일 호출)',
+        recommendedMove: body.routingHint?.move ?? body.targetMove,
+      };
+      sendImageToFinalModel = hasImage;
+    } else if (body.routingHint?.tier && !hasImage && !hasAudioClip) {
+      decision = {
+        tier: body.routingHint.tier,
+        model: resolveModelForTier(body.routingHint.tier, modelOverrides),
+        source: 'frontier_lookahead',
+        modality: 'text',
+        needsCascade: false,
+        inferredAudience: sessionAudience,
+        reason: '프런티어 선행 설계 경로 직행',
+        recommendedMove: body.routingHint.move ?? body.targetMove,
+      };
+    } else {
       const routerParts: MultimodalPart[] = [
         {
           text: buildMicroRouterPrompt({
@@ -286,7 +376,7 @@ export async function handleAgentTurn(
         },
       ];
       if (hasImage) {
-        const imgPart = parseImageInlinePart(body.image?.dataUrl);
+        const imgPart = parseInlinePart(body.image?.dataUrl, IMAGE_DATA_URL_REGEX);
         if (imgPart) routerParts.push(imgPart);
       }
 
@@ -307,12 +397,11 @@ export async function handleAgentTurn(
         modelOverrides,
       );
 
-      // 2-Stage OCR Cascade for text-heavy captures when routing upward to Mid/Frontier
       if (hasImage && decision.modality === 'image_capture' && decision.needsCascade && decision.tier !== 'lite') {
         const ocrParts: MultimodalPart[] = [
           { text: buildCascadeExtractPrompt('image_capture', effectiveUserText) },
         ];
-        const imgPart = parseImageInlinePart(body.image?.dataUrl);
+        const imgPart = parseInlinePart(body.image?.dataUrl, IMAGE_DATA_URL_REGEX);
         if (imgPart) ocrParts.push(imgPart);
 
         extractedContextText = await generateText({
@@ -334,6 +423,127 @@ export async function handleAgentTurn(
       extractedContextText,
     });
 
+    return { effectiveUserText, transcript, decision, finalParts };
+  };
+
+  // ---- SSE Streaming Response Mode ----
+  if (wantsSse) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: string, data: unknown) => {
+          controller.enqueue(encoder.encode(makeSseLine(event, data)));
+        };
+
+        try {
+          const prepared = await prepareRoutingAndParts();
+          let decision = prepared.decision;
+          const effectiveMove = decision.recommendedMove ?? body.targetMove;
+          const systemInstruction = buildAgentSystemPrompt(
+            body.profile,
+            { ...body.session, inferredAudience: decision.inferredAudience },
+            effectiveMove,
+            body.blueprint,
+            { voiceMode: body.voiceMode, streamFormat: true },
+          );
+
+          let fullRaw = '';
+          let flushedLength = 0;
+          let delimiterFound = false;
+          const holdback = STREAM_JSON_DELIMITER.length;
+
+          const runStream = async (model: string, tier: ModelTier) => {
+            for await (const chunk of generateStream({
+              model,
+              tier,
+              systemInstruction,
+              parts: prepared.finalParts,
+              jsonMode: false,
+            })) {
+              fullRaw += chunk;
+              if (delimiterFound) continue;
+
+              const delimIdx = fullRaw.indexOf(STREAM_JSON_DELIMITER);
+              if (delimIdx !== -1) {
+                delimiterFound = true;
+                const remainingText = fullRaw.slice(flushedLength, delimIdx);
+                if (remainingText) {
+                  send('text', { delta: remainingText });
+                  flushedLength = delimIdx;
+                }
+              } else {
+                const safeEnd = Math.max(flushedLength, fullRaw.length - holdback);
+                if (safeEnd > flushedLength) {
+                  send('text', { delta: fullRaw.slice(flushedLength, safeEnd) });
+                  flushedLength = safeEnd;
+                }
+              }
+            }
+          };
+
+          try {
+            await runStream(decision.model, decision.tier);
+          } catch (primaryErr) {
+            if (decision.tier === 'frontier' && flushedLength === 0) {
+              fullRaw = '';
+              decision = {
+                ...decision,
+                tier: 'mid',
+                model: midModel,
+                reason: `${decision.reason} (고속 중급 전환)`,
+              };
+              await runStream(midModel, 'mid');
+            } else {
+              throw primaryErr;
+            }
+          }
+
+          const { replyText, jsonPart } = splitStreamPayload(fullRaw);
+          if (!delimiterFound && replyText && flushedLength === 0) {
+            send('text', { delta: replyText });
+          }
+
+          let parsedJson: unknown = {};
+          try {
+            parsedJson = JSON.parse(stripJsonFences(jsonPart));
+          } catch {
+            parsedJson = {};
+          }
+
+          const payload = await finalizeTurnPayload({
+            body,
+            effectiveUserText: prepared.effectiveUserText,
+            replyTextOverride: replyText || undefined,
+            parsedJson,
+            decision,
+            transcript: prepared.transcript,
+            youtubeApiKey,
+            fetchFn: deps?.fetchFn,
+          });
+
+          send('done', payload);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unknown stream error';
+          send('error', { code: 'GENERATION_FAILED', error: message });
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+    });
+  }
+
+  // ---- Non-Streaming JSON Response Mode ----
+  try {
+    const prepared = await prepareRoutingAndParts();
+    let decision = prepared.decision;
     const effectiveMove = decision.recommendedMove ?? body.targetMove;
     const dynamicSystemInstruction = [
       body.systemPrompt,
@@ -351,12 +561,11 @@ export async function handleAgentTurn(
         model: decision.model,
         tier: decision.tier,
         systemInstruction: dynamicSystemInstruction,
-        parts: finalParts,
+        parts: prepared.finalParts,
         jsonMode: true,
       });
     } catch (primaryErr) {
       if (decision.tier === 'frontier') {
-        // Server-side fast fallback to mid model so the user still gets a real AI reply
         decision = {
           ...decision,
           tier: 'mid',
@@ -367,7 +576,7 @@ export async function handleAgentTurn(
           model: midModel,
           tier: 'mid',
           systemInstruction: dynamicSystemInstruction,
-          parts: finalParts,
+          parts: prepared.finalParts,
           jsonMode: true,
         });
       } else {
@@ -375,23 +584,18 @@ export async function handleAgentTurn(
       }
     }
 
-    const parsed = JSON.parse(stripJsonFences(rawText)) as unknown;
-    const normalized = normalizeAgentTurnOutput(
-      parsed,
-      effectiveMove,
-      body.session.title || effectiveUserText,
-      decision.inferredAudience,
-    );
-
-    return Response.json({
-      ...normalized,
-      _meta: {
-        provider: 'netlify-ai-gateway',
-        model: decision.model,
-        routing: decision,
-        ...(transcript ? { transcript } : {}),
-      },
+    const parsedJson = JSON.parse(stripJsonFences(rawText)) as unknown;
+    const payload = await finalizeTurnPayload({
+      body,
+      effectiveUserText: prepared.effectiveUserText,
+      parsedJson,
+      decision,
+      transcript: prepared.transcript,
+      youtubeApiKey,
+      fetchFn: deps?.fetchFn,
     });
+
+    return Response.json(payload);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown generation error';
     return Response.json(

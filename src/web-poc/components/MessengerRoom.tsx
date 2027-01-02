@@ -29,6 +29,8 @@ import { InteractiveBlockView } from './InteractiveBlockView.tsx';
 interface MessengerRoomProps {
   session: DeepDiveSession | null;
   busy: boolean;
+  streamingText: string;
+  pendingUserText: string | null;
   isListening: boolean;
   interimText: string;
   noticeText: string | null;
@@ -58,6 +60,8 @@ function formatTime(iso: string): string {
 export function MessengerRoom({
   session,
   busy,
+  streamingText,
+  pendingUserText,
   isListening,
   interimText,
   noticeText,
@@ -82,7 +86,7 @@ export function MessengerRoom({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [session?.messages.length, busy]);
+  }, [session?.messages.length, busy, streamingText]);
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -265,16 +269,31 @@ export function MessengerRoom({
           )
         )}
 
+        {busy && pendingUserText && (
+          <div className="msg-row-user">
+            <div className="bubble-user">
+              <span>{pendingUserText}</span>
+            </div>
+          </div>
+        )}
+
         {busy && (
           <div className="msg-row-mentor" role="status" aria-label="샘이 답변 작성 중">
             <div className="mentor-avatar mentor-avatar-sm" aria-hidden="true">
               S
             </div>
-            <div className="bubble-mentor">
-              <div className="typing-dots">
-                <span className="typing-dot" />
-                <span className="typing-dot" />
-                <span className="typing-dot" />
+            <div className="msg-mentor-col">
+              <span className="msg-sender-line">샘</span>
+              <div className="bubble-mentor">
+                {streamingText ? (
+                  <p>{streamingText}</p>
+                ) : (
+                  <div className="typing-dots">
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                  </div>
+                )}
               </div>
             </div>
           </div>
