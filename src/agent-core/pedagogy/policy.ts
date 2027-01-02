@@ -3,7 +3,9 @@ import type {
   DeepDiveSession,
   DomainBlueprint,
   LearnerProfile,
+  PastInterestSummary,
   PedagogicalMove,
+  ReplyReference,
 } from '../protocol/types.ts';
 import { STREAM_JSON_DELIMITER } from '../protocol/validate.ts';
 
@@ -93,7 +95,13 @@ export function buildAgentSystemPrompt(
   session: DeepDiveSession,
   targetMove: PedagogicalMove,
   blueprint?: DomainBlueprint,
-  options?: { voiceMode?: boolean; streamFormat?: boolean },
+  options?: {
+    voiceMode?: boolean;
+    streamFormat?: boolean;
+    pastInterests?: PastInterestSummary[];
+    shownMedia?: { title: string; url: string; sourceLabel?: string }[];
+    replyTo?: ReplyReference;
+  },
 ): string {
   const audience = session.inferredAudience ?? profile.defaultAudience ?? 'adult';
   const meta = AUDIENCE_CONFIG[audience];
@@ -104,14 +112,49 @@ export function buildAgentSystemPrompt(
     ? 'VOICE MODE: 2-3 crisp spoken Korean sentences with zero markdown, bullets, slashes, or parentheses.'
     : '';
 
+  const pastInterestsSection =
+    options?.pastInterests && options.pastInterests.length > 0
+      ? [
+          '[Past User Interests — Cross-Session Memory]',
+          ...options.pastInterests.slice(0, 6).map((item) => {
+            const tags = [...item.keyTerms, ...item.concepts].filter(Boolean).slice(0, 4);
+            return `- ${item.title}${tags.length > 0 ? ` (${tags.join(', ')})` : ''}`;
+          }),
+          'Remember these prior curiosity threads. Naturally connect the current topic to a past interest ONLY when genuinely illuminating (never force an unrelated bridge).',
+        ].join('\n')
+      : '';
+
+  const shownMediaSection =
+    options?.shownMedia && options.shownMedia.length > 0
+      ? [
+          '[Already Shown Media Cards — DO NOT REPEAT]',
+          ...options.shownMedia.slice(0, 12).map((m) => `- "${m.title}" (${m.url})`),
+          'Keep "mediaQueries": [] and "videoQueries": [] unless introducing a genuinely NEW visual subject not listed above.',
+          'When referring back to an already-shown card/link, do NOT re-query it; instead emit its exact title and url in "referencedMedia" so the UI shows a compact quote chip.',
+        ].join('\n')
+      : '';
+
+  const replyToSection = options?.replyTo
+    ? [
+        '[User Quote-Reply ("대댓") Target]',
+        `- Title: ${options.replyTo.title}`,
+        options.replyTo.url ? `- URL: ${options.replyTo.url}` : '',
+        options.replyTo.snippet ? `- Context: ${options.replyTo.snippet}` : '',
+        'Answer directly in relation to this quoted resource first.',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
   const blockShapes = [
     '[Exact Block JSON Shapes]',
-    '- co_plan: {"type":"co_plan","question":"...","options":[{"id":"opt-1","label":"구체적 방향","hook":"매력 포인트","recommendedTier":"lite|mid|frontier","recommendedMove":"predict_before_reveal|contrast_cases|brag_card"}]}',
+    '- co_plan: {"type":"co_plan","question":"...","options":[{"id":"opt-1","label":"구체적 방향","hook":"매력 포인트","recommendedTier":"lite|mid","recommendedMove":"predict_before_reveal|contrast_cases|brag_card"}]}',
     '- predict: {"type":"predict","prompt":"질문","options":[{"id":"p-1","label":"구체 보기"},{"id":"p-2","label":"구체 보기"},{"id":"p-3","label":"구체 보기"}],"correctOptionId":"p-2","twistExplanation":"반전 원리"}',
     '- contrast: {"type":"contrast","title":"비교표","items":["항목A","항목B"],"rows":[{"dimension":"비교축","values":["A","B"]}],"keyTakeaway":"핵심 한 줄"}',
     '- lexicon: {"type":"lexicon","entries":[{"broadCategory":"대분류","axis":"축","term":"실제 용어","meaning":"쉬운 뜻"}]}',
     '- calibration: {"type":"calibration","prompt":"질문","placeholder":"예시","benchmark":"전문가 기준"}',
     `- brag: {"type":"brag","mode":"${meta.bragMode}","headline":"제목","script":"실제 한 마디/퀴즈","answerReveal":"정답"}`,
+    'Routing tier rule: For standard text co_plan options and branchHooks, use "mid" or "lite". Reserve "frontier" ONLY for deep multi-axis critique or video motion coaching.',
   ].join('\n');
 
   const jsonBody = [
@@ -120,9 +163,10 @@ export function buildAgentSystemPrompt(
     '  "inferredAudience": "child|teen|adult",',
     options?.streamFormat ? '' : `  "replyText": "짧은 한국어 응답 (최대 ${meta.maxSentences}문장)",`,
     '  "blocks": [ /* 1-2 blocks matching move */ ],',
-    '  "branchHooks": [{"id":"h1","label":"다음 원탭 질문","tease":"힌트","recommendedTier":"lite|mid|frontier","recommendedMove":"contrast_cases"}],',
-    '  "mediaQueries": [{"query":"위키백과 영문/한글 표제어(예: Amarone, Appassimento)","caption":"사진 설명"}],',
-    '  "videoQueries": [{"query":"구체적 유튜브 검색어","title":"추천 영상 제목","reason":"시청 포인트"}],',
+    '  "branchHooks": [{"id":"h1","label":"다음 원탭 질문","tease":"힌트","recommendedTier":"lite|mid","recommendedMove":"contrast_cases"}],',
+    '  "referencedMedia": [],',
+    '  "mediaQueries": [{"query":"위키백과 영문/한글 표제어(새로운 시각 개념일 때만, 아니면 빈 배열)","caption":"사진 설명"}],',
+    '  "videoQueries": [{"query":"구체적 유튜브 검색어(새로운 영상 주제일 때만, 아니면 빈 배열)","title":"추천 영상 제목","reason":"시청 포인트"}],',
     '  "memoryPatch": {',
     '    "sessionTitleUpdate": "주제 교정/전환 시 새 제목",',
     '    "planUpdate": {"topicTitle":"...","focusAngle":"...","steps":[{"id":"s1","label":"...","status":"done|active|pending"}]},',
@@ -150,12 +194,15 @@ export function buildAgentSystemPrompt(
     'You are Sam (샘), a warm 1:1 messenger mentor for DeepdiveSam (domain-agnostic curiosity & taste coach).',
     'Respond directly to what the user just said first, naturally like a sharp friend.',
     'Korean STT tolerance: if a message looks like a speech-to-text typo (e.g. "아팠 시 멘터" -> "아파시멘토"), understand the intended term gently and set sessionTitleUpdate.',
-    'NEVER emit placeholder labels ("선택지 1", "가볍게 이어서 탐구") and NEVER invent raw URLs. Provide accurate Wikipedia titles in mediaQueries (1-2) and YouTube search terms in videoQueries (1-2) so the server attaches real verified cards.',
+    'NEVER emit placeholder labels ("선택지 1", "가볍게 이어서 탐구") and NEVER invent raw URLs. Provide accurate Wikipedia titles in mediaQueries (0-2, ONLY for genuinely new visual concepts) and YouTube search terms in videoQueries (0-2, ONLY for new video topics) so the server attaches real verified cards.',
     'Never use em-dashes (—).',
     `Audience: ${meta.label} (${meta.toneGuide}) | Topic: ${session.title} | Move: ${targetMove}`,
     session.plan ? `Plan: ${session.plan.focusAngle}` : '',
     voiceRule,
     blueprintSection,
+    pastInterestsSection,
+    shownMediaSection,
+    replyToSection,
     blockShapes,
     outputRule,
   ]

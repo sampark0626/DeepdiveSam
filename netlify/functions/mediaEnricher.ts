@@ -137,31 +137,65 @@ async function lookupYouTubeItem(
   };
 }
 
+function normalizeKey(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 export async function enrichMediaBlock(args: {
   mediaQueries: { query: string; caption?: string }[];
   videoQueries: { query: string; title?: string; reason?: string }[];
+  excludeUrls?: Iterable<string>;
+  excludeTitles?: Iterable<string>;
   youtubeApiKey?: string;
   fetchFn?: typeof fetch;
 }): Promise<MediaBlock | null> {
   const fetchFn = args.fetchFn ?? fetch;
+  const excludedUrls = new Set<string>();
+  const excludedTitles = new Set<string>();
+
+  if (args.excludeUrls) {
+    for (const u of args.excludeUrls) {
+      const k = normalizeKey(u);
+      if (k) excludedUrls.add(k);
+    }
+  }
+  if (args.excludeTitles) {
+    for (const t of args.excludeTitles) {
+      const k = normalizeKey(t);
+      if (k) excludedTitles.add(k);
+    }
+  }
+
   const tasks: Promise<MediaItem | null>[] = [];
 
   for (const mq of args.mediaQueries.slice(0, 2)) {
+    const queryKey = normalizeKey(mq.query);
+    if (!queryKey || excludedTitles.has(queryKey)) continue;
     tasks.push(lookupWikipediaItem(fetchFn, mq.query, mq.caption));
   }
   for (const vq of args.videoQueries.slice(0, 2)) {
+    const queryKey = normalizeKey(vq.query);
+    const titleKey = vq.title ? normalizeKey(vq.title) : '';
+    if (!queryKey || excludedTitles.has(queryKey) || (titleKey && excludedTitles.has(titleKey))) {
+      continue;
+    }
     tasks.push(lookupYouTubeItem(fetchFn, vq, args.youtubeApiKey));
   }
 
   if (tasks.length === 0) return null;
 
   const settled = await Promise.all(tasks);
-  const seenUrls = new Set<string>();
+  const seenUrls = new Set<string>(excludedUrls);
+  const seenTitles = new Set<string>(excludedTitles);
   const items: MediaItem[] = [];
 
   for (const entry of settled) {
-    if (!entry || seenUrls.has(entry.url)) continue;
-    seenUrls.add(entry.url);
+    if (!entry) continue;
+    const urlKey = normalizeKey(entry.url);
+    const titleKey = normalizeKey(entry.title);
+    if (seenUrls.has(urlKey) || (titleKey && seenTitles.has(titleKey))) continue;
+    seenUrls.add(urlKey);
+    if (titleKey) seenTitles.add(titleKey);
     items.push(entry);
     if (items.length >= 4) break;
   }

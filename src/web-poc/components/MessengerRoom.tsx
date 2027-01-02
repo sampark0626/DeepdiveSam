@@ -2,6 +2,8 @@ import {
   ArrowRight,
   ArrowUpRight,
   Camera,
+  CornerDownRight,
+  ExternalLink,
   Mic,
   Send,
   Square,
@@ -19,6 +21,7 @@ import {
   OPEN_STARTER_HINTS,
   type DeepDiveSession,
   type ImageAttachment,
+  type ReplyReference,
   type RoutingHint,
   type VideoKeyframesAttachment,
 } from '../../agent-core/index.ts';
@@ -31,15 +34,20 @@ interface MessengerRoomProps {
   busy: boolean;
   streamingText: string;
   pendingUserText: string | null;
+  pendingReplyTo?: ReplyReference | null;
+  replyTo: ReplyReference | null;
   isListening: boolean;
   interimText: string;
   noticeText: string | null;
   onDismissNotice: () => void;
+  onSetReplyTo: (ref: ReplyReference) => void;
+  onClearReplyTo: () => void;
   onSendMessage: (
     text: string,
     options?: {
       optionId?: string;
       routingHint?: RoutingHint;
+      replyTo?: ReplyReference;
       image?: ImageAttachment;
       videoKeyframes?: VideoKeyframesAttachment;
     },
@@ -62,10 +70,14 @@ export function MessengerRoom({
   busy,
   streamingText,
   pendingUserText,
+  pendingReplyTo,
+  replyTo,
   isListening,
   interimText,
   noticeText,
   onDismissNotice,
+  onSetReplyTo,
+  onClearReplyTo,
   onSendMessage,
   onToggleMic,
   onSpeakMessage,
@@ -78,6 +90,7 @@ export function MessengerRoom({
   const [extractingVideo, setExtractingVideo] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const lastAgentMsg = session
     ? [...session.messages].reverse().find((m) => m.role === 'agent')
@@ -119,7 +132,11 @@ export function MessengerRoom({
     const fallback = videoKeyframes
       ? `${videoKeyframes.name} 동작을 봐줘`
       : `${image?.name ?? '사진'} 이거 궁금해`;
-    onSendMessage(draft.trim() || fallback, { image, videoKeyframes });
+    onSendMessage(draft.trim() || fallback, {
+      image,
+      videoKeyframes,
+      replyTo: replyTo ?? undefined,
+    });
     setDraft('');
     setImage(undefined);
     setVideoKeyframes(undefined);
@@ -202,6 +219,12 @@ export function MessengerRoom({
               <div key={msg.id} className="msg-row-user">
                 <span className="bubble-meta">{formatTime(msg.createdAtIso)}</span>
                 <div className="bubble-user">
+                  {msg.replyTo && (
+                    <div className="bubble-quote-user">
+                      <CornerDownRight size={12} aria-hidden="true" />
+                      <span>{msg.replyTo.title}</span>
+                    </div>
+                  )}
                   {msg.image && (
                     <img
                       src={msg.image.dataUrl}
@@ -253,6 +276,25 @@ export function MessengerRoom({
                       <span>{formatTime(msg.createdAtIso)}</span>
                     </div>
                   </div>
+                  {msg.referencedMedia && msg.referencedMedia.length > 0 && (
+                    <div className="mentor-ref-chips" aria-label="위 자료 참고">
+                      {msg.referencedMedia.map((ref) =>
+                        ref.url ? (
+                          <a
+                            key={ref.url}
+                            href={ref.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mentor-ref-chip"
+                          >
+                            <CornerDownRight size={13} aria-hidden="true" />
+                            <span>위 자료: {ref.title}</span>
+                            <ExternalLink size={12} aria-hidden="true" />
+                          </a>
+                        ) : null,
+                      )}
+                    </div>
+                  )}
                   {msg.blocks?.map((block, idx) => (
                     <InteractiveBlockView
                       key={`${msg.id}-b-${idx}`}
@@ -261,6 +303,10 @@ export function MessengerRoom({
                       onQuickAction={(text, optId, routingHint) =>
                         onSendMessage(text, { optionId: optId, routingHint })
                       }
+                      onReplyToMedia={(ref) => {
+                        onSetReplyTo(ref);
+                        inputRef.current?.focus();
+                      }}
                     />
                   ))}
                 </div>
@@ -272,6 +318,12 @@ export function MessengerRoom({
         {busy && pendingUserText && (
           <div className="msg-row-user">
             <div className="bubble-user">
+              {pendingReplyTo && (
+                <div className="bubble-quote-user">
+                  <CornerDownRight size={12} aria-hidden="true" />
+                  <span>{pendingReplyTo.title}</span>
+                </div>
+              )}
               <span>{pendingUserText}</span>
             </div>
           </div>
@@ -403,6 +455,24 @@ export function MessengerRoom({
           </p>
         )}
 
+        {replyTo && (
+          <div className="reply-composer-bar" role="status" aria-label="대댓 대상 자료">
+            <div className="reply-composer-text">
+              <CornerDownRight size={14} aria-hidden="true" />
+              <span className="reply-composer-title">{replyTo.title}</span>
+              <span className="reply-composer-label">자료에 대댓</span>
+            </div>
+            <button
+              type="button"
+              className="replay-audio-btn"
+              onClick={onClearReplyTo}
+              aria-label="대댓 취소"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         <form className="composer-row" onSubmit={handleSubmit}>
           <label className="media-attach-btn" aria-label="사진 또는 영상 첨부">
             <Camera size={18} aria-hidden="true" />
@@ -416,12 +486,17 @@ export function MessengerRoom({
 
           <div className="composer-input-wrap">
             <input
+              ref={inputRef}
               id="messenger-message-input"
               name="message"
               type="text"
               className="composer-input"
               placeholder={
-                isListening ? '듣고 있어요...' : '궁금한 걸 입력하거나 말해보세요'
+                isListening
+                  ? '듣고 있어요...'
+                  : replyTo
+                    ? '이 자료에 대해 궁금한 점을 물어보세요'
+                    : '궁금한 걸 입력하거나 말해보세요'
               }
               value={draft}
               onChange={(e) => setDraft(e.target.value)}

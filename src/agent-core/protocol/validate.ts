@@ -6,6 +6,7 @@ import type {
   MemoryPatch,
   ModelTier,
   PedagogicalMove,
+  ReplyReference,
 } from './types.ts';
 
 const VALID_MOVES = new Set<PedagogicalMove>([
@@ -78,6 +79,50 @@ export function extractMediaQueries(rawJsonObj: unknown): ExtractedMediaQueries 
     : [];
 
   return { mediaQueries, videoQueries };
+}
+
+export function extractReferencedMedia(
+  rawJsonObj: unknown,
+  allowedMedia: { title: string; url: string; sourceLabel?: string }[],
+): ReplyReference[] {
+  if (!rawJsonObj || typeof rawJsonObj !== 'object' || allowedMedia.length === 0) {
+    return [];
+  }
+  const obj = rawJsonObj as Record<string, unknown>;
+  if (!Array.isArray(obj.referencedMedia)) return [];
+
+  const byUrl = new Map<string, { title: string; url: string; sourceLabel?: string }>();
+  const byTitle = new Map<string, { title: string; url: string; sourceLabel?: string }>();
+  for (const item of allowedMedia) {
+    const normUrl = item.url.trim().toLowerCase();
+    const normTitle = item.title.trim().toLowerCase();
+    if (normUrl && !byUrl.has(normUrl)) byUrl.set(normUrl, item);
+    if (normTitle && !byTitle.has(normTitle)) byTitle.set(normTitle, item);
+  }
+
+  const seenUrls = new Set<string>();
+  const results: ReplyReference[] = [];
+
+  for (const rawItem of obj.referencedMedia) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const entry = rawItem as Record<string, unknown>;
+    const rawUrl = asString(entry.url).toLowerCase();
+    const rawTitle = asString(entry.title).toLowerCase();
+    const matched = (rawUrl ? byUrl.get(rawUrl) : undefined) ?? (rawTitle ? byTitle.get(rawTitle) : undefined);
+    if (!matched) continue;
+    const normMatchedUrl = matched.url.trim().toLowerCase();
+    if (seenUrls.has(normMatchedUrl)) continue;
+    seenUrls.add(normMatchedUrl);
+    results.push({
+      kind: 'media',
+      title: matched.title,
+      url: matched.url,
+      ...(matched.sourceLabel ? { sourceLabel: matched.sourceLabel } : {}),
+    });
+    if (results.length >= 2) break;
+  }
+
+  return results;
 }
 
 function asString(val: unknown, fallback = ''): string {

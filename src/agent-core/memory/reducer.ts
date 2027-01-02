@@ -2,11 +2,17 @@ import type {
   AgentWorkspaceState,
   AudienceLevel,
   MemoryPatch,
+  PastInterestSummary,
 } from '../protocol/types.ts';
+
+export function generateLearnerId(): string {
+  return `lrn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function createInitialState(defaultAudience: AudienceLevel = 'adult'): AgentWorkspaceState {
   return {
     profile: {
+      learnerId: generateLearnerId(),
       defaultAudience,
       inferredDepth: 'explorer',
       preferredDelivery: 'balanced',
@@ -22,6 +28,35 @@ export function createInitialState(defaultAudience: AudienceLevel = 'adult'): Ag
     bragCards: [],
     reignitionQueue: [],
   };
+}
+
+export function extractPastInterests(
+  state: AgentWorkspaceState,
+  excludeSessionId?: string,
+  limit = 8,
+): PastInterestSummary[] {
+  return [...state.sessions]
+    .filter((s) => s.id !== excludeSessionId)
+    .sort((a, b) => (b.updatedAtIso > a.updatedAtIso ? 1 : b.updatedAtIso < a.updatedAtIso ? -1 : 0))
+    .slice(0, limit)
+    .map((s) => {
+      const keyTerms = state.lexicon
+        .filter((l) => l.sessionId === s.id)
+        .map((l) => l.term)
+        .slice(0, 4);
+      const concepts = state.nodes
+        .filter((n) => n.sessionId === s.id)
+        .map((n) => n.label)
+        .slice(0, 4);
+      return {
+        sessionId: s.id,
+        title: s.title,
+        updatedAtIso: s.updatedAtIso,
+        audience: s.inferredAudience,
+        keyTerms,
+        concepts,
+      };
+    });
 }
 
 function toDateKey(iso: string): string {

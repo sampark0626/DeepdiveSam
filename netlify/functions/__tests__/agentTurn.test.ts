@@ -10,6 +10,42 @@ import {
   type GenerateTextArgs,
 } from '../agent-turn.mts';
 import { enrichMediaBlock } from '../mediaEnricher.ts';
+import type { BlobStoreLike } from '../memoryStore.ts';
+import { handleMonitorRequest } from '../monitor.mts';
+
+class InMemoryBlobStore implements BlobStoreLike {
+  private readonly map = new Map<string, { data: unknown; metadata?: Record<string, unknown>; etag: string }>();
+
+  async get(key: string): Promise<unknown> {
+    return this.map.get(key)?.data ?? null;
+  }
+
+  async setJSON(
+    key: string,
+    value: unknown,
+    options?: { metadata?: Record<string, unknown> },
+  ): Promise<unknown> {
+    const etag = `etag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.map.set(key, { data: structuredClone(value), metadata: options?.metadata, etag });
+    return { modified: true, etag };
+  }
+
+  async list(options?: { prefix?: string }): Promise<{ blobs: { key: string; etag: string }[] }> {
+    const prefix = options?.prefix ?? '';
+    const blobs = Array.from(this.map.entries())
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, entry]) => ({ key, etag: entry.etag }));
+    return { blobs };
+  }
+
+  async getWithMetadata(
+    key: string,
+  ): Promise<{ data: unknown; metadata?: Record<string, unknown>; etag?: string } | null> {
+    const entry = this.map.get(key);
+    if (!entry) return null;
+    return { data: structuredClone(entry.data), metadata: entry.metadata, etag: entry.etag };
+  }
+}
 
 function makeSampleInput(overrides?: Partial<AgentTurnInput>): AgentTurnInput {
   const base = createInitialState('adult');
@@ -422,5 +458,158 @@ describe('netlify/functions/agent-turn.mts dynamic multimodal routing', () => {
     expect(body).toContain('event: done');
     expect(body).toContain('upload.wikimedia.org/coffee.jpg');
     expect(body).toContain('youtube.com/results');
+  });
+
+  it('skips duplicate media queries/URLs before fetching in enrichMediaBlock', async () => {
+    let fetchCalls = 0;
+    const mockFetch: typeof fetch = async () => {
+      fetchCalls += 1;
+      return Response.json({
+        title: 'Amarone',
+        description: 'Dry red wine',
+        thumbnail: { source: 'https://upload.wikimedia.org/amarone.jpg' },
+        content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Amarone' } },
+      });
+    };
+
+    const skipped = await enrichMediaBlock({
+      mediaQueries: [{ query: 'Amarone' }],
+      videoQueries: [{ query: '아마로네 와인 소개', title: '아마로네 핵심 정리' }],
+      excludeUrls: ['https://en.wikipedia.org/wiki/Amarone'],
+      excludeTitles: ['Amarone', '아마로네 핵심 정리'],
+      fetchFn: mockFetch,
+    });
+    expect(skipped).toBeNull();
+    expect(fetchCalls).toBe(0);
+
+    const urlDedup = await enrichMediaBlock({
+      mediaQueries: [{ query: 'Valpolicella' }],
+      videoQueries: [],
+      excludeUrls: ['https://en.wikipedia.org/wiki/Amarone'],
+      fetchFn: mockFetch,
+    });
+    expect(urlDedup).toBeNull();
+    expect(fetchCalls).toBe(1);
+  });
+
+  it('persists turns to Blobs, loads server past interests, and serves gated /api/monitor', async () => {
+    const memoryStore = new InMemoryBlobStore();
+    const seenPrompts: string[] = [];
+    const sharedProfile = { ...createInitialState('adult').profile, learnerId: 'lrn-shared-test' };
+
+    const req1 = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          profile: sharedProfile,
+          sessionId: 'sess-wine',
+          userText: '아마로네 공법이 궁금해',
+          routingHint: { tier: 'mid', move: 'co_plan', source: 'frontier_lookahead' },
+        }),
+      ),
+    });
+
+    const res1 = await handleAgentTurn(req1, {
+      hasGatewayEnv: () => true,
+      memoryStore,
+      generateText: async (args) => {
+        seenPrompts.push(args.systemInstruction ?? '');
+        return JSON.stringify({
+          move: 'co_plan',
+          replyText: '아파시멘토 건조 공법이 핵심이에요.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '건조 기간 비교', tease: '대조' },
+            { id: 'h2', label: '한 마디 정리', tease: '뽐내기' },
+          ],
+          memoryPatch: {
+            addLexicon: [{ broadCategory: '와인', axis: '공법', term: '아파시멘토', meaning: '포도 건조 농축' }],
+          },
+        });
+      },
+    });
+    expect(res1.status).toBe(200);
+
+    const req2 = new Request('http://localhost/api/agent-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        makeSampleInput({
+          profile: sharedProfile,
+          sessionId: 'sess-coffee',
+          userText: '커피 내추럴 가공은 왜 과일향이 나?',
+          session: {
+            id: 'sess-coffee',
+            title: '커피 내추럴 가공',
+            createdAtIso: '2027-01-02T00:00:00.000Z',
+            updatedAtIso: '2027-01-02T00:00:00.000Z',
+            inferredAudience: 'adult',
+            plan: null,
+            messages: [],
+          },
+          routingHint: { tier: 'mid', move: 'co_plan', source: 'frontier_lookahead' },
+        }),
+      ),
+    });
+
+    const res2 = await handleAgentTurn(req2, {
+      hasGatewayEnv: () => true,
+      memoryStore,
+      generateText: async (args) => {
+        seenPrompts.push(args.systemInstruction ?? '');
+        return JSON.stringify({
+          move: 'co_plan',
+          replyText: '아까 본 아마로네 건조 공법과 닮은 점이 있어요.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '워시드와 비교', tease: '대조' },
+            { id: 'h2', label: '한 마디 정리', tease: '뽐내기' },
+          ],
+        });
+      },
+    });
+    expect(res2.status).toBe(200);
+    expect(seenPrompts[1]).toContain('아파시멘토');
+
+    // Monitor fail-closed checks
+    const unconfigured = await handleMonitorRequest(new Request('http://localhost/api/monitor'), {
+      monitorKey: '',
+      memoryStore,
+    });
+    expect(unconfigured.status).toBe(503);
+
+    const unauthorized = await handleMonitorRequest(
+      new Request('http://localhost/api/monitor', {
+        headers: { Authorization: 'Bearer wrong-key' },
+      }),
+      { monitorKey: 'secret-monitor-key', memoryStore },
+    );
+    expect(unauthorized.status).toBe(401);
+
+    const listRes = await handleMonitorRequest(
+      new Request('http://localhost/api/monitor?limit=10', {
+        headers: { Authorization: 'Bearer secret-monitor-key' },
+      }),
+      { monitorKey: 'secret-monitor-key', memoryStore },
+    );
+    expect(listRes.status).toBe(200);
+    const listData = (await listRes.json()) as { total: number; sessions: { key: string; title: string }[] };
+    expect(listData.total).toBe(2);
+
+    const targetKey = listData.sessions[0]!.key;
+    const detailRes = await handleMonitorRequest(
+      new Request(`http://localhost/api/monitor?key=${encodeURIComponent(targetKey)}`, {
+        headers: { 'x-monitor-key': 'secret-monitor-key' },
+      }),
+      { monitorKey: 'secret-monitor-key', memoryStore },
+    );
+    expect(detailRes.status).toBe(200);
+    const detailData = (await detailRes.json()) as {
+      session: { turns: { userText: string }[] };
+      pastInterests: { keyTerms: string[] }[];
+    };
+    expect(detailData.session.turns.length).toBe(1);
+    expect(detailData.pastInterests.some((p) => p.keyTerms.includes('아파시멘토'))).toBe(true);
   });
 });

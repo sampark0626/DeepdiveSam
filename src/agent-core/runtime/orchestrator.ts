@@ -1,4 +1,9 @@
-import { applyMemoryPatch, createInitialState } from '../memory/reducer.ts';
+import {
+  applyMemoryPatch,
+  createInitialState,
+  extractPastInterests,
+  generateLearnerId,
+} from '../memory/reducer.ts';
 import {
   buildAgentSystemPrompt,
   inferAudienceHeuristic,
@@ -15,6 +20,7 @@ import type {
   ImageAttachment,
   LLMProvider,
   MemoryStore,
+  ReplyReference,
   RoutingHint,
   VideoKeyframesAttachment,
 } from '../protocol/types.ts';
@@ -32,12 +38,39 @@ function normalizeLegacyAudience(value: unknown): AudienceLevel {
   return 'adult';
 }
 
+function collectShownMedia(
+  session: DeepDiveSession,
+): { title: string; url: string; sourceLabel?: string }[] {
+  const seen = new Set<string>();
+  const items: { title: string; url: string; sourceLabel?: string }[] = [];
+  for (const msg of session.messages) {
+    for (const block of msg.blocks ?? []) {
+      if (block.type !== 'media') continue;
+      for (const item of block.items) {
+        const key = item.url.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          title: item.title,
+          url: item.url,
+          ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        });
+      }
+    }
+  }
+  return items;
+}
+
 function migrateWorkspaceState(raw: AgentWorkspaceState | null): AgentWorkspaceState {
   if (!raw) return createInitialState('adult');
   const rawProfile = raw.profile as unknown as Record<string, unknown>;
   const defaultAudience = normalizeLegacyAudience(
     rawProfile.defaultAudience ?? rawProfile.agePreset,
   );
+  const learnerId =
+    typeof rawProfile.learnerId === 'string' && rawProfile.learnerId.trim()
+      ? rawProfile.learnerId.trim()
+      : generateLearnerId();
   const sessions = (raw.sessions ?? []).map((s) => {
     const rs = s as unknown as Record<string, unknown>;
     return {
@@ -52,6 +85,7 @@ function migrateWorkspaceState(raw: AgentWorkspaceState | null): AgentWorkspaceS
     ...raw,
     profile: {
       ...raw.profile,
+      learnerId,
       defaultAudience,
     },
     sessions,
@@ -92,6 +126,7 @@ export class DeepDiveAgent {
       image?: ImageAttachment;
       videoKeyframes?: VideoKeyframesAttachment;
       audioClip?: AudioClipAttachment;
+      replyTo?: ReplyReference;
       voiceMode?: boolean;
       blueprint?: DomainBlueprint;
       nowIso?: string;
@@ -131,6 +166,7 @@ export class DeepDiveAgent {
       image: options?.image,
       videoKeyframes: options?.videoKeyframes,
       audioClip: options?.audioClip,
+      replyTo: options?.replyTo,
       voiceMode: options?.voiceMode,
       blueprint: options?.blueprint,
       nowIso,
@@ -152,6 +188,7 @@ export class DeepDiveAgent {
       image?: ImageAttachment;
       videoKeyframes?: VideoKeyframesAttachment;
       audioClip?: AudioClipAttachment;
+      replyTo?: ReplyReference;
       voiceMode?: boolean;
       selectedOptionId?: string;
       routingHint?: RoutingHint;
@@ -172,6 +209,7 @@ export class DeepDiveAgent {
       text: userText || (options?.audioClip ? '음성 메시지' : ''),
       image: options?.image,
       videoKeyframes: options?.videoKeyframes,
+      ...(options?.replyTo ? { replyTo: options.replyTo } : {}),
       createdAtIso: nowIso,
     };
 
@@ -184,12 +222,19 @@ export class DeepDiveAgent {
     const targetMove =
       options?.routingHint?.move ??
       selectNextPedagogicalMove(sessionWithUser, this.state.profile);
+    const pastInterests = extractPastInterests(this.state, sessionId, 8);
+    const shownMedia = collectShownMedia(session);
     const systemPrompt = buildAgentSystemPrompt(
       this.state.profile,
       sessionWithUser,
       targetMove,
       options?.blueprint,
-      { voiceMode: options?.voiceMode },
+      {
+        voiceMode: options?.voiceMode,
+        pastInterests,
+        shownMedia,
+        replyTo: options?.replyTo,
+      },
     );
 
     const turnOutput = await this.provider.generateTurn(
@@ -199,6 +244,8 @@ export class DeepDiveAgent {
         image: options?.image,
         videoKeyframes: options?.videoKeyframes,
         audioClip: options?.audioClip,
+        replyTo: options?.replyTo,
+        pastInterests,
         voiceMode: options?.voiceMode,
         selectedOptionId: options?.selectedOptionId,
         routingHint: options?.routingHint,
@@ -232,6 +279,9 @@ export class DeepDiveAgent {
       id: `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       role: 'agent',
       text: turnOutput.replyText,
+      ...(turnOutput.referencedMedia?.length
+        ? { referencedMedia: turnOutput.referencedMedia }
+        : {}),
       move: turnOutput.move,
       routing: turnOutput._meta?.routing,
       blocks: turnOutput.blocks,

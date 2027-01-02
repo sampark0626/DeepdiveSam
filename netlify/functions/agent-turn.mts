@@ -5,11 +5,14 @@ import type {
   AgentTurnInput,
   AgentTurnResponseWithMeta,
   AudienceLevel,
+  DeepDiveSession,
   ModelTier,
+  PastInterestSummary,
   RoutingDecision,
 } from '../../src/agent-core/protocol/types.ts';
 import {
   extractMediaQueries,
+  extractReferencedMedia,
   normalizeAgentTurnOutput,
   splitStreamPayload,
   STREAM_JSON_DELIMITER,
@@ -22,6 +25,12 @@ import {
   resolveModelForTier,
 } from '../../src/agent-core/routing/router.ts';
 import { enrichMediaBlock } from './mediaEnricher.ts';
+import {
+  loadServerPastInterests,
+  mergePastInterests,
+  persistTurnMemory,
+  type BlobStoreLike,
+} from './memoryStore.ts';
 
 export const config: Config = {
   path: '/api/agent-turn',
@@ -55,6 +64,7 @@ export interface AgentTurnDeps {
   modelOverrides?: Partial<Record<ModelTier, string>>;
   youtubeApiKey?: string;
   fetchFn?: typeof fetch;
+  memoryStore?: BlobStoreLike;
   generateText?: (args: GenerateTextArgs) => Promise<string>;
   generateStream?: (args: GenerateTextArgs) => AsyncIterable<string>;
 }
@@ -68,6 +78,30 @@ function parseInlinePart(dataUrl: string | undefined, regex: RegExp): Multimodal
   const match = dataUrl.match(regex);
   if (!match) return null;
   return { inlineData: { mimeType: match[1], data: match[2] } };
+}
+
+function extractShownMedia(
+  session: DeepDiveSession | undefined,
+): { title: string; url: string; sourceLabel?: string }[] {
+  if (!session?.messages) return [];
+  const seen = new Set<string>();
+  const items: { title: string; url: string; sourceLabel?: string }[] = [];
+  for (const msg of session.messages) {
+    for (const block of msg.blocks ?? []) {
+      if (block.type !== 'media') continue;
+      for (const item of block.items) {
+        const key = item.url.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          title: item.title,
+          url: item.url,
+          ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        });
+      }
+    }
+  }
+  return items;
 }
 
 function buildConversationSummary(body: AgentTurnInput): string {
@@ -87,8 +121,19 @@ function buildMainUserParts(
   },
 ): MultimodalPart[] {
   const recentHistory = buildConversationSummary(body);
+  const quotedSection = body.replyTo
+    ? [
+        '[Quoted Media Target]',
+        `- Title: ${body.replyTo.title}`,
+        body.replyTo.url ? `- URL: ${body.replyTo.url}` : '',
+        body.replyTo.snippet ? `- Snippet: ${body.replyTo.snippet}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
   const promptText = [
     recentHistory ? `[Recent Conversation]\n${recentHistory}\n` : '',
+    quotedSection ? `${quotedSection}\n` : '',
     options?.extractedContextText
       ? `[${options.extractedContextLabel ?? 'Stage 1 Observation'}]\n${options.extractedContextText}\n`
       : '',
@@ -167,6 +212,7 @@ async function finalizeTurnPayload(args: {
   replyTextOverride?: string;
   parsedJson: unknown;
   decision: RoutingDecision;
+  shownMedia: { title: string; url: string; sourceLabel?: string }[];
   transcript?: string;
   youtubeApiKey?: string;
   fetchFn?: typeof fetch;
@@ -198,9 +244,12 @@ async function finalizeTurnPayload(args: {
   );
 
   const { mediaQueries, videoQueries } = extractMediaQueries(jsonObj);
+  const referencedMedia = extractReferencedMedia(jsonObj, args.shownMedia);
   const mediaBlock = await enrichMediaBlock({
     mediaQueries,
     videoQueries,
+    excludeUrls: args.shownMedia.map((m) => m.url),
+    excludeTitles: args.shownMedia.map((m) => m.title),
     youtubeApiKey: args.youtubeApiKey,
     fetchFn: args.fetchFn,
   });
@@ -208,6 +257,7 @@ async function finalizeTurnPayload(args: {
   return {
     ...normalized,
     blocks: mediaBlock ? [...normalized.blocks, mediaBlock] : normalized.blocks,
+    ...(referencedMedia.length > 0 ? { referencedMedia } : {}),
     _meta: {
       provider: 'netlify-ai-gateway',
       model: finalDecision.model,
@@ -264,6 +314,7 @@ export async function handleAgentTurn(
   const generateStream = deps?.generateStream ?? defaultGenerateStream;
   const wantsSse = (req.headers.get('accept') ?? '').includes('text/event-stream');
 
+  const startedAt = Date.now();
   const hasImage = Boolean(body.image?.dataUrl);
   const hasVideoKeyframes = Boolean(body.videoKeyframes?.frames?.length);
   const liteModel = resolveModelForTier('lite', modelOverrides);
@@ -271,6 +322,49 @@ export async function handleAgentTurn(
   const frontierModel = resolveModelForTier('frontier', modelOverrides);
   const sessionAudience: AudienceLevel =
     body.session.inferredAudience ?? body.profile.defaultAudience ?? 'adult';
+  const shownMedia = extractShownMedia(body.session);
+  const serverInterests = await loadServerPastInterests(
+    body.profile.learnerId,
+    deps?.memoryStore,
+  );
+  const mergedPastInterests: PastInterestSummary[] = mergePastInterests(
+    body.pastInterests,
+    serverInterests,
+    body.sessionId,
+    8,
+  );
+
+  const buildPersistArgs = (
+    payload: AgentTurnResponseWithMeta,
+    effectiveUserText: string,
+    transcript?: string,
+  ) => {
+    const decision = payload._meta?.routing;
+    return {
+      learnerId: body.profile.learnerId,
+      sessionId: body.sessionId,
+      sessionTitle:
+        payload.memoryPatch.sessionTitleUpdate ||
+        body.session.title ||
+        effectiveUserText.slice(0, 36),
+      userText: effectiveUserText,
+      replyTo: body.replyTo,
+      hasImage,
+      imageName: body.image?.name,
+      videoFrameCount: body.videoKeyframes?.frames?.length,
+      audioTranscribed: Boolean(transcript),
+      agentReplyText: payload.replyText,
+      move: payload.move,
+      model: payload._meta?.model ?? midModel,
+      tier: decision?.tier ?? 'mid',
+      audience: decision?.inferredAudience ?? sessionAudience,
+      latencyMs: Date.now() - startedAt,
+      blocks: payload.blocks,
+      referencedMedia: payload.referencedMedia,
+      keyTermsAdded: payload.memoryPatch.addLexicon?.map((l) => l.term),
+      conceptsAdded: payload.memoryPatch.addNodes?.map((n) => n.label),
+    };
+  };
 
   // ---- Helper: Pre-stage routing & multimodal extraction ----
   const prepareRoutingAndParts = async () => {
@@ -444,7 +538,13 @@ export async function handleAgentTurn(
             { ...body.session, inferredAudience: decision.inferredAudience },
             effectiveMove,
             body.blueprint,
-            { voiceMode: body.voiceMode, streamFormat: true },
+            {
+              voiceMode: body.voiceMode,
+              streamFormat: true,
+              pastInterests: mergedPastInterests,
+              shownMedia,
+              replyTo: body.replyTo,
+            },
           );
 
           let fullRaw = '';
@@ -516,12 +616,17 @@ export async function handleAgentTurn(
             replyTextOverride: replyText || undefined,
             parsedJson,
             decision,
+            shownMedia,
             transcript: prepared.transcript,
             youtubeApiKey,
             fetchFn: deps?.fetchFn,
           });
 
           send('done', payload);
+          await persistTurnMemory(
+            buildPersistArgs(payload, prepared.effectiveUserText, prepared.transcript),
+            deps?.memoryStore,
+          );
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown stream error';
           send('error', { code: 'GENERATION_FAILED', error: message });
@@ -553,7 +658,24 @@ export async function handleAgentTurn(
       `- Use pedagogical move: ${effectiveMove}`,
       `- Routing rationale: ${decision.reason}`,
       `- Respond directly to the user message and emit REAL, concrete blocks matching "${effectiveMove}".`,
-    ].join('\n');
+      mergedPastInterests.length > 0
+        ? `[Past User Interests]\n${mergedPastInterests
+            .slice(0, 6)
+            .map((p) => `- ${p.title}${p.keyTerms.length ? ` (${p.keyTerms.join(', ')})` : ''}`)
+            .join('\n')}`
+        : '',
+      shownMedia.length > 0
+        ? `[Already Shown Media — DO NOT REPEAT]\n${shownMedia
+            .slice(0, 12)
+            .map((m) => `- "${m.title}" (${m.url})`)
+            .join('\n')}`
+        : '',
+      body.replyTo
+        ? `[User Quote-Reply ("대댓") Target]\n- ${body.replyTo.title}${body.replyTo.url ? ` (${body.replyTo.url})` : ''}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     let rawText: string;
     try {
@@ -590,10 +712,16 @@ export async function handleAgentTurn(
       effectiveUserText: prepared.effectiveUserText,
       parsedJson,
       decision,
+      shownMedia,
       transcript: prepared.transcript,
       youtubeApiKey,
       fetchFn: deps?.fetchFn,
     });
+
+    await persistTurnMemory(
+      buildPersistArgs(payload, prepared.effectiveUserText, prepared.transcript),
+      deps?.memoryStore,
+    );
 
     return Response.json(payload);
   } catch (err) {

@@ -55,12 +55,30 @@ export interface VideoKeyframesAttachment {
 }
 
 export interface LearnerProfile {
+  learnerId: string;
   defaultAudience: AudienceLevel;
   inferredDepth: 'intro' | 'explorer' | 'connoisseur';
   preferredDelivery: DeliveryPreference;
   streakDays: number;
   totalMicroDives: number;
   lastActiveDate: string | null; // YYYY-MM-DD
+}
+
+export interface PastInterestSummary {
+  sessionId: string;
+  title: string;
+  updatedAtIso: string;
+  audience: AudienceLevel;
+  keyTerms: string[];
+  concepts: string[];
+}
+
+export interface ReplyReference {
+  kind: 'media' | 'message';
+  title: string;
+  url?: string;
+  sourceLabel?: string;
+  snippet?: string;
 }
 
 /**
@@ -246,6 +264,8 @@ export interface ChatMessage {
   text: string;
   image?: ImageAttachment;
   videoKeyframes?: VideoKeyframesAttachment;
+  replyTo?: ReplyReference;
+  referencedMedia?: ReplyReference[];
   move?: PedagogicalMove;
   routing?: RoutingDecision;
   blocks?: InteractiveBlock[];
@@ -294,6 +314,8 @@ export interface AgentTurnInput {
   image?: ImageAttachment;
   videoKeyframes?: VideoKeyframesAttachment;
   audioClip?: AudioClipAttachment;
+  replyTo?: ReplyReference;
+  pastInterests?: PastInterestSummary[];
   voiceMode?: boolean;
   selectedOptionId?: string;
   routingHint?: RoutingHint;
@@ -309,6 +331,7 @@ export interface AgentTurnOutput {
   replyText: string;
   blocks: InteractiveBlock[];
   branchHooks: BranchHook[];
+  referencedMedia?: ReplyReference[];
   memoryPatch: MemoryPatch;
 }
 

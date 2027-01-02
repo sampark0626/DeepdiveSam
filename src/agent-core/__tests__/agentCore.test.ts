@@ -6,6 +6,8 @@ import {
   createInitialState,
   DeepDiveAgent,
   extractMediaQueries,
+  extractPastInterests,
+  extractReferencedMedia,
   inferAudienceHeuristic,
   LocalPocProvider,
   normalizeAgentTurnOutput,
@@ -381,5 +383,66 @@ describe('DeepdiveSam agent-core (domain-agnostic & UI-independent)', () => {
       expect(normalized.blocks[0].items.length).toBe(1);
       expect(normalized.blocks[0].items[0]?.url).toContain('https://');
     }
+  });
+
+  it('generates/migrates learnerId, extracts past interests, filters referencedMedia, and propagates replyTo', async () => {
+    const legacyState = createInitialState('adult');
+    delete (legacyState.profile as unknown as Record<string, unknown>).learnerId;
+
+    const store = new InMemoryStore();
+    store.save(legacyState);
+
+    let capturedInput: AgentTurnInput | undefined;
+    const captureProvider: LLMProvider = {
+      id: 'capture',
+      async generateTurn(input) {
+        capturedInput = input;
+        return {
+          move: input.targetMove,
+          replyText: '지난 관심사와 연결해 답변드릴게요.',
+          blocks: [],
+          branchHooks: [
+            { id: 'h1', label: '가지 1', tease: '팁' },
+            { id: 'h2', label: '가지 2', tease: '심화' },
+          ],
+          referencedMedia: [
+            { kind: 'media', title: 'Amarone', url: 'https://en.wikipedia.org/wiki/Amarone', sourceLabel: 'Wikipedia' },
+          ],
+          memoryPatch: {
+            addNodes: [{ id: `n-${input.sessionId}`, label: '핵심 개념', summary: '요약', kind: 'concept' }],
+            addLexicon: [{ broadCategory: '관찰', axis: '산미', term: '마이야르', meaning: '갈변 반응' }],
+          },
+        };
+      },
+    };
+
+    const agent = new DeepDiveAgent(captureProvider, store);
+    expect(agent.getState().profile.learnerId).toMatch(/^lrn-/);
+
+    const s1 = await agent.startSession('커피 로스팅');
+    const s2 = await agent.startSession('스테이크 시어링', {
+      replyTo: { kind: 'media', title: 'Maillard', url: 'https://en.wikipedia.org/wiki/Maillard_reaction' },
+    });
+
+    const past = extractPastInterests(agent.getState(), s2.session.id, 8);
+    expect(past.length).toBe(1);
+    expect(past[0]?.sessionId).toBe(s1.session.id);
+    expect(past[0]?.keyTerms).toContain('마이야르');
+    expect(capturedInput?.pastInterests?.[0]?.title).toBe('커피 로스팅');
+    expect(capturedInput?.replyTo?.title).toBe('Maillard');
+    expect(s2.session.messages[0]?.replyTo?.title).toBe('Maillard');
+    expect(s2.session.messages[1]?.referencedMedia?.[0]?.title).toBe('Amarone');
+
+    const filtered = extractReferencedMedia(
+      {
+        referencedMedia: [
+          { title: 'amarone', url: 'https://evil.example/fake' },
+          { title: 'Hallucinated', url: 'https://evil.example/unknown' },
+        ],
+      },
+      [{ title: 'Amarone', url: 'https://en.wikipedia.org/wiki/Amarone', sourceLabel: 'Wikipedia' }],
+    );
+    expect(filtered.length).toBe(1);
+    expect(filtered[0]?.url).toBe('https://en.wikipedia.org/wiki/Amarone');
   });
 });

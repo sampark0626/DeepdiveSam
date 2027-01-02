@@ -45,6 +45,8 @@ export class HttpAgentProvider implements LLMProvider {
         image: input.image,
         videoKeyframes: input.videoKeyframes,
         audioClip: input.audioClip,
+        replyTo: input.replyTo,
+        pastInterests: input.pastInterests,
         voiceMode: input.voiceMode,
         selectedOptionId: input.selectedOptionId,
         routingHint: input.routingHint,

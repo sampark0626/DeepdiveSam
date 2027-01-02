@@ -1,7 +1,8 @@
-import { Check, Copy, ExternalLink, Play, Sparkles } from 'lucide-react';
+import { Check, Copy, CornerDownRight, ExternalLink, Play, Sparkles } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import type {
   InteractiveBlock,
+  ReplyReference,
   RoutingHint,
 } from '../../agent-core/index.ts';
 
@@ -9,12 +10,14 @@ interface InteractiveBlockViewProps {
   block: InteractiveBlock;
   disabled?: boolean;
   onQuickAction: (text: string, optionId?: string, routingHint?: RoutingHint) => void;
+  onReplyToMedia?: (ref: ReplyReference) => void;
 }
 
 export function InteractiveBlockView({
   block,
   disabled,
   onQuickAction,
+  onReplyToMedia,
 }: InteractiveBlockViewProps) {
   const predictStorageKey =
     block.type === 'predict' ? `deepdivesam.predict.${block.prompt}` : '';
@@ -194,34 +197,62 @@ export function InteractiveBlockView({
         <h3 className="block-title">{block.title}</h3>
         <div className="media-cards-rail">
           {block.items.map((item) => (
-            <a
-              key={item.url}
-              href={item.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="media-card"
-            >
-              {item.thumbnailUrl ? (
-                <img
-                  src={item.thumbnailUrl}
-                  alt={item.title}
-                  className="media-thumb"
-                  loading="lazy"
-                />
-              ) : item.kind === 'video' ? (
-                <div className="media-video-banner" aria-hidden="true">
-                  <Play size={22} />
+            <div key={item.url} className="media-card">
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="media-card-link"
+              >
+                {item.thumbnailUrl ? (
+                  <img
+                    src={item.thumbnailUrl}
+                    alt={item.title}
+                    className="media-thumb"
+                    loading="lazy"
+                  />
+                ) : item.kind === 'video' ? (
+                  <div className="media-video-banner" aria-hidden="true">
+                    <Play size={22} />
+                  </div>
+                ) : null}
+                <div className="media-card-body">
+                  <p className="media-card-title">{item.title}</p>
+                  {item.subtitle && <p className="media-card-sub">{item.subtitle}</p>}
                 </div>
-              ) : null}
-              <div className="media-card-body">
-                <p className="media-card-title">{item.title}</p>
-                {item.subtitle && <p className="media-card-sub">{item.subtitle}</p>}
-                <span className="media-card-source">
+              </a>
+              <div className="media-card-footer">
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="media-card-source"
+                >
                   {item.sourceLabel ?? (item.kind === 'video' ? 'YouTube' : '링크')}
                   <ExternalLink size={12} aria-hidden="true" />
-                </span>
+                </a>
+                {onReplyToMedia && (
+                  <button
+                    type="button"
+                    className="media-reply-btn"
+                    disabled={disabled}
+                    onClick={() =>
+                      onReplyToMedia({
+                        kind: 'media',
+                        title: item.title,
+                        url: item.url,
+                        sourceLabel: item.sourceLabel,
+                        snippet: item.subtitle,
+                      })
+                    }
+                    aria-label={`${item.title} 자료에 대댓으로 이어묻기`}
+                  >
+                    <CornerDownRight size={12} aria-hidden="true" />
+                    <span>이어묻기</span>
+                  </button>
+                )}
               </div>
-            </a>
+            </div>
           ))}
         </div>
       </div>
